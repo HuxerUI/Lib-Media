@@ -13,25 +13,25 @@ Pass the description selected by a packet to the corresponding decoder for a sup
 
 | Container | Packets | Input | Output |
 | --- | --- | --- | --- |
-| Regular MP4, including audio-only M4A | Raw mono/stereo AAC-LC or ALAC, length-prefixed AVC or HEVC, and AV1 temporal units | Random access, or sequential when movie metadata precedes samples | Random write; fast-start requires random read/write |
-| Fragmented MP4 | AAC, AVC, HEVC, and AV1 | Sequential from initialization. Sized random-access input supports incremental seek, including growing files. | Sequential or random write |
-| QuickTime MOV | AAC, AVC, HEVC, ProRes, packed interleaved PCM, timecode, and boxed timed metadata | Random access, or sequential when movie metadata precedes samples | Random write |
-| Matroska, including audio-only MKA | Length-prefixed AVC or HEVC, VP8, VP9, AV1, raw AAC-LC, Opus mapping families 0 and 1, Vorbis through eight channels, and opaque subtitle samples | Sequential or random access | Sequential or random write |
+| Regular MP4, including audio-only M4A | AAC, ALAC, AC-3, E-AC-3, DTS Core, length-prefixed AVC or HEVC, and AV1 temporal units | Random access, or sequential when movie metadata precedes samples | Random write; fast-start requires random read/write |
+| Fragmented MP4 | AAC, AC-3, E-AC-3, DTS Core, AVC, HEVC, and AV1 | Sequential from initialization. Sized random-access input supports incremental seek, including growing files. | Sequential or random write |
+| QuickTime MOV | AAC, AC-3, E-AC-3, DTS Core, AVC, HEVC, ProRes, packed interleaved PCM, timecode, and boxed timed metadata | Random access, or sequential when movie metadata precedes samples | Random write |
+| Matroska, including audio-only MKA | Length-prefixed AVC or HEVC, VP8, VP9, AV1, raw AAC, AC-3, E-AC-3, DTS Core, Opus mapping families 0 and 1, Vorbis through eight channels, and opaque subtitle samples | Sequential or random access | Sequential or random write |
 | WebM | VP8, VP9, AV1, Opus mapping families 0 and 1, and Vorbis through eight channels | Sequential or random access | Sequential or random write |
 | RIFF WAVE, RF64, and Wave64 | Interleaved U8, S16LE, S24LE, S32LE, or F32LE PCM | Sequential or random access | Random write |
 | AIFF | Up to eight channels of packed interleaved S16BE, S24BE, or S32BE | Random access, or sequential when `COMM` precedes `SSND` | Random write |
 | CAF | Up to eight channels of packed interleaved S16, S24, S32, or F32 in either byte order, or mono/stereo ALAC | Sized random access | Random write |
-| MPEG-4 ADTS | One raw mono/stereo AAC-LC access unit per frame | Sequential or random access | Sequential or random write |
+| ADTS | One AAC raw data block per frame with its original header | Sequential or sized random access with seek | Sequential or random write for mono/stereo AAC-LC |
 | Ogg | Opus mapping families 0 and 1, including chained logical streams on input, or Vorbis through eight channels | Sequential or random access | Sequential or random write for one logical stream |
 | Native FLAC | Complete FLAC frames with STREAMINFO | Sequential or random access, with native seek table support | Random write for whole-frame packet copy |
 | MP3 | MPEG Layer III frames, including variable bitrate | Sequential or random access | Random write for whole-track packet copy |
-| MPEG-TS | Single-program AVC/HEVC and ADTS AAC-LC | Fixed input; random access for seek | Remux compatible tracks to MP4 or MKV |
+| MPEG-TS | Single-program AVC/HEVC, ADTS AAC, AC-3, E-AC-3, and 16-bit DTS Core | Fixed input; random access for seek | Remux compatible tracks to MP4 or MKV |
 | RIFF AVI | Unreordered AVC/HEVC and packed LPCM | Fixed input; random access for seek | Remux compatible tracks to MOV |
 | Annex B elementary stream | Untimed AVC/HEVC access units | Fixed input; random access for seek | Remux after assigning a timeline |
 | SubRip and WebVTT | UTF-8 text cues with millisecond timing | Fixed input; random access for seek | Sequential or random write |
 
 MP4 and MOV use self-contained samples in decode order within each track. The fragmented writer emits an
-initialization movie and bounded fragments with nonnegative DTS. ADTS and sequential fragmented MP4 report
+initialization movie and bounded fragments with nonnegative DTS. Sequential ADTS and fragmented MP4 report
 `IndexUnavailable` for time-based index queries.
 
 ### M4A
@@ -167,13 +167,40 @@ chunks with 64-bit lengths and a 64-bit sample count. On input, the Wave64 `fact
 samples when a writer includes alignment bytes in the data chunk length.
 [Sony Wave64 format specification](https://mab.greyserv.net/f/sony_wave64.pdf)
 
-ADTS strips transport headers on read and supplies them on write. It provides a
-sample-count timeline starting at zero and emits a decode start if the AAC configuration changes.
+### Compressed audio import
+
+MP4, MOV, fragmented MP4, and Matroska import AAC-LC, HE-AAC, HE-AAC v2, and multichannel AAC.
+Each AAC sample description retains the original AudioSpecificConfig. When it signals SBR or PS, the
+description reports the corresponding output rate and channel count. Packet timing comes from the container
+timeline. Matroska uses the AAC core frame duration to place laced packets. At a description change, use
+`TrackDecodeStart` to reopen the decoder with the new configuration.
+
+ADTS accepts MPEG-2 and MPEG-4 headers with a single raw data block. It keeps the audio payload in
+`ContainerPacket::data` and the transport bytes, including any CRC field, in `adts_header`. Both slices
+retain their backing storage. Submit the complete frame to a decoder or parser that can recognize in-band
+SBR, PS, and program configuration. The generated description gives the core rate and channel configuration.
+Channel configuration zero leaves the channel count and AudioSpecificConfig unspecified. These hints do
+not replace the decoded PCM format.
+
+A sized ADTS input indexes frame headers at open to report duration and a presentation range without reading
+AAC payloads. Seek uses frame offsets and starts one frame earlier when the configuration matches.
+Sequential input reports its presentation range after EOF. The range is the coded span, with no assumed
+gapless trim. An initial ID3 tag can contain file metadata or artwork.
+
+ISO BMFF AC-3, E-AC-3, and DTS Core retain their sample entry and `dac3`, `dec3`, or `ddts` configuration
+payload when present. The Matroska descriptions preserve `CodecPrivate` when provided. A structurally valid
+unmapped ISO BMFF sound entry still exposes its track, sample entry, configuration bytes and timed samples.
+Such a track has `CodecId::Unknown` and `PacketFraming::ContainerSample`. A caller can select the video
+or another audio track. The payload of a protected entry can still require decryption.
+
+Use an external decoder when `AudioDecoder::Probe()` rejects a compressed audio description. The broader
+reader mappings do not extend native AAC decoding or the output formats accepted by the muxers. AAC writing
+continues to use mono/stereo AAC-LC. [Codec input contract](media-codec.md#configuration-and-values)
 
 The container API covers the track and packet fields declared in the header. Tag and cover support includes
 M4A, native FLAC, and MP3. The current mappings cover the documented track types, visual metadata, and rate-one edits.
 Mirrored, scaled, or perspective movie and track matrices report `Unsupported`.
-A format or codec combination outside the table returns a format or support error.
+Other combinations can report a format or support error or expose an opaque sound entry as described above.
 
 Ogg Opus preserves OpusHead, pre-skip, and final-packet trim. The reader validates page CRCs and
 assembles continued packets. Each link begins at the previous link's audible end and emits a
@@ -311,7 +338,9 @@ marked sync packets before building seek entries. Decoder availability is indepe
 
 The importers build a bounded packet index from a fixed input up to 128 MiB. MPEG-TS supports
 188-byte packets, one continuous program with stable PAT and PMT, one complete AVC or HEVC picture per
-video PES, and mono/stereo ADTS AAC-LC. Video PTS and DTS use the unwrapped 90 kHz clock and the DTS
+video PES, as well as ADTS AAC, AC-3, E-AC-3, and 16-bit DTS Core audio. Audio can span PES boundaries.
+When a PES carries a timestamp, the reader uses it as the frame anchor and advances by the coded sample
+duration. Video PTS and DTS use the unwrapped 90 kHz clock and the DTS
 cadence supplies sample durations. The importer shifts all tracks by the same offset so the first
 presentation starts at zero. AVI supports
 one classic RIFF segment, one unreordered AVC or HEVC picture per video chunk, and packed PCM. Its

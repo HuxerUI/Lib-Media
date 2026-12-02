@@ -1,4 +1,5 @@
 #include "mp4.h"
+#include "audio_import.h"
 #include "framed_audio.h"
 #include "pcm.h"
 
@@ -150,7 +151,7 @@ std::size_t Entries(ByteView bytes, std::size_t entry_size) {
   return count;
 }
 
-ByteView FindDescriptor(ByteView bytes, unsigned tag) {
+ByteView FindDescriptor(ByteView bytes, unsigned tag, bool required = true) {
   while (!bytes.empty()) {
     const auto type = Number<std::uint8_t>(bytes);
     std::size_t size = 0, position = 1;
@@ -164,10 +165,11 @@ ByteView FindDescriptor(ByteView bytes, unsigned tag) {
     if (type == tag) return data;
     bytes = bytes.subspan(position + size);
   }
-  Fail(Invalid, "Missing MP4 decoder descriptor");
+  if (required) Fail(Invalid, "Missing MP4 decoder descriptor");
+  return {};
 }
 
-Bytes AacInitialization(ByteView esds) {
+ByteView DecoderConfig(ByteView esds) {
   CheckVersion(esds, 0);
   const auto es = FindDescriptor(esds.subspan(4), 3);
   const auto flags = Number<std::uint8_t>(es, 2);
@@ -175,12 +177,9 @@ Bytes AacInitialization(ByteView esds) {
   if (flags & 64) offset += Number<std::uint8_t>(es, offset) + 1;
   if (flags & 32) offset += 2;
   Slice(es, 0, offset);
-  const auto config = FindDescriptor(es.subspan(offset), 4);
-  if (Number<std::uint8_t>(config) != 0x40) Fail(Unsupported, "MP4 audio object is not MPEG-4 AAC");
-  Slice(config, 0, 13);
-  const auto asc = AacLcInitialization(FindDescriptor(config.subspan(13), 5));
-  if (asc.size() > 65536) Fail(ContainerErrorCode::LimitExceeded, "AAC configuration exceeds 64 KiB");
-  return Bytes(asc.begin(), asc.end());
+  const auto decoder = FindDescriptor(es.subspan(offset), 4);
+  Slice(decoder, 0, 13);
+  return decoder;
 }
 
 VideoRectangle Aperture(ByteView clap, std::uint32_t width, std::uint32_t height) {
@@ -222,6 +221,74 @@ std::string EntryName(std::uint32_t tag) {
   std::string name(4, ' ');
   for (std::size_t i = 0; i < name.size(); ++i) name[i] = static_cast<char>((tag >> (24 - 8 * i)) & 255);
   return name;
+}
+
+void RetainAudioInitialization(MediaSampleDescription& track, ByteView bytes) {
+  if (bytes.size() > 65536) Fail(ContainerErrorCode::LimitExceeded, "MP4 audio configuration exceeds 64 KiB");
+  track.initialization_data.assign(bytes.begin(), bytes.end());
+}
+
+ByteView SoundExtension(ByteView extensions, std::string_view type, bool mov) {
+  auto box = Child(extensions, type, false, mov);
+  if (box.empty() && mov) box = Child(Child(extensions, "wave", false, true), type, false, true);
+  return box;
+}
+
+bool ReadCompressedAudioDescription(const BoxView& entry, bool mov, MediaSampleDescription& track) {
+  const auto version = Number<std::uint16_t>(entry.bytes, 8);
+  if (version > 1 || (version && !mov)) return false;
+  const auto base = version ? 44u : 28u;
+  Slice(entry.bytes, 0, base);
+  const auto extensions = entry.bytes.subspan(base);
+  ByteView config;
+  if (entry.tag == Tag("mp4a")) {
+    const auto esds = SoundExtension(extensions, "esds", mov);
+    if (esds.empty()) Fail(Invalid, "Missing MP4 audio decoder descriptor");
+    const auto decoder = DecoderConfig(esds);
+    const auto object = Number<std::uint8_t>(decoder);
+    if (object == 0x40 || (object >= 0x66 && object <= 0x68)) {
+      config = FindDescriptor(decoder.subspan(13), 5, object == 0x40);
+      if (config.empty() && object != 0x40) return false;
+      const auto aac = ReadAacStreamInfo(config);
+      RetainAudioInitialization(track, config);
+      track.codec = CodecId::Aac;
+      track.sample_rate = aac.rate;
+      if (aac.channels) track.channel_count = aac.channels;
+      return true;
+    }
+    switch (object) {
+      case 0xa5: track.codec = CodecId::Ac3; break;
+      case 0xa6: track.codec = CodecId::Eac3; break;
+      case 0xa9: track.codec = CodecId::Dts; break;
+      default: return false;
+    }
+    config = FindDescriptor(decoder.subspan(13), 5, false);
+  } else if (entry.tag == Tag("ac-3")) {
+    track.codec = CodecId::Ac3;
+  } else if (entry.tag == Tag("ec-3")) {
+    track.codec = CodecId::Eac3;
+  } else {
+    track.codec = CodecId::Dts;
+  }
+  track.sample_entry = EntryName(entry.tag);
+  const auto box = SoundExtension(extensions,
+      track.codec == CodecId::Ac3 ? "dac3" : track.codec == CodecId::Eac3 ? "dec3" : "ddts", mov);
+  RetainAudioInitialization(track, box.empty() ? config : box);
+  const auto rate = Number<std::uint32_t>(entry.bytes, 24);
+  if (rate >> 16 && !(rate & 0xffff)) track.sample_rate = rate >> 16;
+  if (track.codec == CodecId::Ac3 && !box.empty()) {
+    const auto bits = (unsigned(Number<std::uint16_t>(box)) << 8) | Number<std::uint8_t>(box, 2);
+    constexpr std::array rates{48000u, 44100u, 32000u, 0u};
+    constexpr std::array channels{2u, 1u, 2u, 3u, 3u, 4u, 4u, 5u};
+    const auto clock = rates[bits >> 22];
+    const auto version = (bits >> 17) & 31;
+    if (clock) track.sample_rate = clock >> (version == 9 || version == 10 ? version - 8 : 0);
+    track.channel_count = channels[(bits >> 11) & 7] + ((bits >> 10) & 1);
+  } else if (track.codec == CodecId::Dts && !box.empty()) {
+    const auto clock = Number<std::uint32_t>(box);
+    if (clock) track.sample_rate = clock;
+  }
+  return true;
 }
 
 CodecId PcmType(unsigned bits, bool big, bool floating, bool signed_integer) {
@@ -857,10 +924,11 @@ private:
       ReadDescription(entry, handler, described);
       if (!descriptions.empty()) {
         const auto& first = descriptions.front();
-        if ((first.codec != CodecId::H264 && first.codec != CodecId::Hevc && first.codec != CodecId::Aac) ||
-            described.codec != first.codec || described.sample_rate != first.sample_rate ||
-            described.channel_count != first.channel_count)
-          Fail(Unsupported, "MP4 sample descriptions require one codec and audio format per track");
+        const bool compressed_audio = track.kind == TrackKind::Audio &&
+            !DescribePackedPcm(first.codec).bits && !DescribePackedPcm(described.codec).bits;
+        if (!compressed_audio && ((first.codec != CodecId::H264 && first.codec != CodecId::Hevc) ||
+            described.codec != first.codec))
+          Fail(Unsupported, "Unsupported MP4 sample description change");
       }
       descriptions.push_back(std::move(described));
     }
@@ -883,21 +951,10 @@ private:
   }
 
   void ReadDescription(const BoxView& entry, std::uint32_t handler, MediaSampleDescription& track) {
-    if (handler == Tag("soun") && entry.tag == Tag("mp4a")) {
-      const auto version = Number<std::uint16_t>(entry.bytes, 8);
-      if (version > 1 || (version && format != ContainerFormat::Mov))
-        Fail(Unsupported, "Unsupported AAC audio sample entry version");
-      const auto base = version ? 44u : 28u;
-      Slice(entry.bytes, 0, base);
-      const auto extensions = entry.bytes.subspan(base);
-      auto descriptor = Child(extensions, "esds", !version);
-      if (descriptor.empty()) descriptor = Child(Child(extensions, "wave"), "esds");
-      track.initialization_data = AacInitialization(descriptor);
-      auto config = ParseAac(track.initialization_data);
-      if (!config.Succeeded()) Fail(Unsupported, config.Error().message);
-      track.codec = CodecId::Aac;
-      track.sample_rate = config.Value().sample_rate;
-      track.channel_count = config.Value().channels;
+    if (handler == Tag("soun") && (entry.tag == Tag("mp4a") || entry.tag == Tag("ac-3") ||
+        entry.tag == Tag("ec-3") || entry.tag == Tag("dtsc")) &&
+        ReadCompressedAudioDescription(entry, format == ContainerFormat::Mov, track)) {
+      return;
     } else if (handler == Tag("soun") && entry.tag == Tag("alac") && format == ContainerFormat::Mp4) {
       if (Number<std::uint16_t>(entry.bytes, 8) != 0) Fail(Unsupported, "Unsupported ALAC audio sample entry version");
       Slice(entry.bytes, 0, 28);
@@ -949,8 +1006,14 @@ private:
       const auto data = entry.bytes.subspan(8);
       ValidateMovDataDescription(track.sample_entry, data, Invalid);
       track.initialization_data.assign(data.begin(), data.end());
-    } else if (handler == Tag("soun") && format == ContainerFormat::Mov) {
+    } else if (handler == Tag("soun") && format == ContainerFormat::Mov &&
+        (entry.tag == Tag("lpcm") || entry.tag == Tag("raw ") || entry.tag == Tag("sowt") ||
+         entry.tag == Tag("twos") || entry.tag == Tag("in24") || entry.tag == Tag("in32") || entry.tag == Tag("fl32"))) {
       ReadPcmDescription(entry, track);
+    } else if (handler == Tag("soun")) {
+      track.framing = PacketFraming::ContainerSample;
+      track.sample_entry = EntryName(entry.tag);
+      RetainAudioInitialization(track, entry.bytes.subspan(8));
     } else {
       Fail(Unsupported, "Unsupported MP4 or QuickTime track");
     }

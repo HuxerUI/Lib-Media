@@ -207,3 +207,14 @@ fixed predictors, Rice and Rice2 residuals, and a nine-sample final block. The
   and 7.1 respectively. Each WAVE-order channel contains a distinct 1200-sample tone burst starting
   at sample `800 + channel * 2100`. The LFE tone is 120 Hz and the other tones are 720 Hz. FFmpeg 9
   encoded the Vorbis and mapping-family-one Opus fixtures with libvorbis and libopus.
+
+## Compressed audio import
+
+- `import-aac-profiles.*` and `import-aac-profiles-frag.mp4` contain the same synthetic H.264 video
+  and three audio tracks. Core Audio `afconvert` encoded HE-AAC and HE-AAC v2 at 48 kHz, and FFmpeg
+  encoded six-channel AAC-LC. FFmpeg copied the coded streams to MP4, MOV, fragmented MP4, MKV, and
+  MPEG-TS. `import-heaac-v2.aac` is the Core Audio MPEG-2 ADTS output for the HE-AAC v2 stream.
+- `import-aac-pce.m4a` uses FFmpeg's AAC encoder with `-aac_pce 1` and a synthetic 5.1 input.
+- `import-surround-tracks.*` contain the same H.264 video and three audio tracks copied to MP4, MKV,
+  and MPEG-TS. FFmpeg encoded synthetic 48 kHz sources with `ac3`, `eac3`, and `dca`.
+  Comparing packet payloads across containers tests the import mappings independently of the muxers.

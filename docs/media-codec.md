@@ -293,10 +293,11 @@ cleanup and final callback dispatch. There is no blocking proxy to another event
 
 ## Configuration and values
 
-- AAC is raw AAC-LC, mono/stereo, 1024 samples per access unit, with a two-byte AudioSpecificConfig. ADTS, HE-AAC,
-  explicit SBR extensions, resampling, and channel mixing are unsupported. Choose S16/F32 and packed/planar PCM;
-  sample rate and channel layout must match initialization data. Decoder output includes untrimmed priming/padding;
-  the source/container layer owns any trim metadata.
+- AAC decoding takes raw AAC-LC access units with mono/stereo PCM, 1024 samples per access unit, and a
+  two-byte AudioSpecificConfig or its equivalent absent-SBR extension. Choose S16/F32 and packed/planar PCM
+  matching the configuration. The container reader can also expose HE-AAC, HE-AAC v2, multichannel AAC,
+  AC-3, E-AC-3, and DTS for an external decoder. The source/container layer owns any priming and padding.
+  [Compressed audio import](media-container.md#compressed-audio-import)
 - Opus uses a complete packet and OpusHead with a 48 kHz output clock. The platform adapters accept family zero.
   On macOS, Windows, and Linux, configure `-DHUXERUI_MEDIA_ENABLE_OPUS=ON` with target-compatible libopus
   to decode family one in supported PCM layouts. The container

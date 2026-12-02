@@ -1,5 +1,6 @@
 #include "ebml.h"
 
+#include "audio_import.h"
 #include "codec/common.h"
 #include "codec/vorbis.h"
 #include "mp4.h"
@@ -29,6 +30,7 @@ struct VorbisCheckpoint {
 struct TrackState {
   std::uint64_t number = 0;
   std::int64_t delay = 0;
+  std::optional<MediaTimestamp> aac_duration;
   std::unique_ptr<VorbisHeaders> vorbis;
   VorbisClock vorbis_clock;
   std::vector<VorbisCheckpoint> vorbis_checkpoints;
@@ -435,7 +437,9 @@ private:
   }
 
   std::optional<Anchor> FindPreroll(std::size_t track, std::int64_t time, const Anchor* reference = nullptr) {
-    const auto preroll = tracks[track].seek_preroll;
+    auto preroll = tracks[track].seek_preroll;
+    const auto aac = states_[track].aac_duration;
+    if (aac && (!preroll || preroll->Compare(*aac) < 0)) preroll = aac;
     if (!preroll || !preroll->ticks) return {};
     const MediaTimestamp desired{SubTime(time, ToNs(*preroll)), Nanoseconds};
     if (reference && cues_[track].empty()) return FindPrerollNearCue(track, desired, *reference);
@@ -665,21 +669,24 @@ private:
         track.priming_samples = static_cast<std::uint64_t>(trim->ticks);
       }
       state.vorbis = std::move(vorbis);
-    } else if (track.kind == TrackKind::Audio && codec == "A_AAC" && format == ContainerFormat::Matroska) {
-      const auto config = AacLcInitialization(description.initialization_data);
-      const auto aac = ParseAac(config);
-      if (!aac.Succeeded()) return;
-      description.initialization_data.resize(config.size());
+    } else if (track.kind == TrackKind::Audio && codec == "A_AAC" && format == ContainerFormat::Matroska &&
+               !description.initialization_data.empty()) {
+      const auto aac = ReadAacStreamInfo(description.initialization_data);
       ReadAudio(audio, description);
-      if (description.sample_rate != aac.Value().sample_rate || description.channel_count != aac.Value().channels)
-        Fail(BadData, "Matroska AAC metadata does not match AudioSpecificConfig");
       description.codec = CodecId::Aac;
+      description.sample_rate = aac.rate;
+      if (aac.channels) description.channel_count = aac.channels;
+      state.aac_duration = aac.frame_duration;
       if (state.delay) {
-        const auto trim = MediaTimestamp{state.delay, Nanoseconds}.Rescale(*description.sample_rate);
+        const auto trim = MediaTimestamp{state.delay, Nanoseconds}.Rescale(aac.rate);
         if (!trim || std::abs(SubTime(ToNs(*trim), state.delay)) > 1)
           Fail(Unsupported, "Matroska AAC delay does not align to decoded sample frames");
         track.priming_samples = static_cast<std::uint64_t>(trim->ticks);
       }
+    } else if (track.kind == TrackKind::Audio && format == ContainerFormat::Matroska &&
+               (codec == "A_AC3" || codec == "A_EAC3" || codec == "A_DTS")) {
+      description.codec = codec == "A_AC3" ? CodecId::Ac3 : codec == "A_EAC3" ? CodecId::Eac3 : CodecId::Dts;
+      ReadAudio(audio, description);
     }
   }
 
@@ -752,7 +759,14 @@ private:
     for (std::size_t i = 0; i < sizes.size(); ++i) {
       const auto frame = Slice(payload, 0, sizes[i]);
       if ((!subtitle && frame.empty()) || frame.size() > MaxContainerPacket) Fail(BadData, "Invalid Matroska packet size");
-      auto length = CodecDuration(description, frame, BadData);
+      auto length = description.codec == CodecId::Aac ? state.aac_duration : CodecDuration(description, frame, BadData);
+      if (description.codec == CodecId::Ac3 || description.codec == CodecId::Eac3 || description.codec == CodecId::Dts) {
+        try {
+          length = ReadAudioSyncFrame(description.codec, frame).duration;
+        } catch (const ContainerError& error) {
+          if (error.code != ContainerErrorCode::Unsupported) throw;
+        }
+      }
       if (!length) length = track.default_duration;
       std::optional<MediaTimestamp> presentation;
       if (state.vorbis) {
@@ -809,8 +823,8 @@ private:
       }
       if (elapsed && length) {
         // AAC has a rational sample clock. Round the accumulated frame time once for each lace position.
-        if (description.codec == CodecId::Aac && i + 1 < sizes.size())
-          elapsed = ToNs({static_cast<std::int64_t>(1024 * (i + 1)), *description.sample_rate});
+        if (state.aac_duration && i + 1 < sizes.size())
+          elapsed = ToNs({state.aac_duration->ticks * static_cast<std::int64_t>(i + 1), state.aac_duration->timescale});
         else
           elapsed = AddTime(*elapsed, ToNs(*length));
       } else {

@@ -340,8 +340,10 @@ MatroskaMetadata ContainerReader::ReadMatroskaMetadata() {
 
 std::uint32_t ContainerReader::RegisterAudioDescription(MediaTrack& track, MediaSampleDescription description) {
   auto& descriptions = track.descriptions;
-  const auto existing = std::ranges::find(descriptions, description.initialization_data,
-                                          &MediaSampleDescription::initialization_data);
+  const auto existing = std::ranges::find_if(descriptions, [&](const MediaSampleDescription& other) {
+    return other.initialization_data == description.initialization_data && other.sample_rate == description.sample_rate &&
+           other.channel_count == description.channel_count;
+  });
   if (existing != descriptions.end()) return static_cast<std::uint32_t>(existing - descriptions.begin()) + 1;
   descriptions.push_back(std::move(description));
   return static_cast<std::uint32_t>(descriptions.size());

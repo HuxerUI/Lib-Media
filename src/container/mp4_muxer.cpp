@@ -802,7 +802,7 @@ void ValidateMp4(ContainerFormat format, std::span<const MediaTrack> tracks, con
           description.sample_rate != primary.sample_rate || description.channel_count != primary.channel_count)
         Fail(WriteError, "MP4 sample descriptions must share a codec and audio geometry");
       if (track.kind == TrackKind::Audio && description.codec == CodecId::Aac && description.framing == PacketFraming::CodecPacket) {
-        const auto config = ParseAac(description.initialization_data);
+        const auto config = ParseAac(AacLcInitialization(description.initialization_data));
         if (!config.Succeeded()) Fail(ContainerErrorCode::Unsupported, config.Error().message);
         if (description.sample_rate != config.Value().sample_rate || description.channel_count != config.Value().channels ||
             *description.sample_rate > 65535 || (!description.sample_entry.empty() && description.sample_entry != "mp4a"))

@@ -11,6 +11,7 @@ selection and publication. See the [capability table](../README.md#capabilities)
 | VP8/VP9 and Opus in WebM and MKV | Seek with Cues or a bounded Cluster scan. Verify late Opus preroll and Web reference packet backpressure. Compare packets, submillisecond timestamps, and trim after WebM/MKV copy. |
 | AV1 Main in WebM, MKV, MP4, and fMP4 | Preview and seek from marked key packets. Compare original packets after copy. Encode and decode 8- and 10-bit SDR with the optional CPU backend, and check fMP4 timing and seek. |
 | Matroska HEVC and AAC | Verify HEVC preview and repeated seeks. Keep the source Segment tick for negative video PTS and retain AAC sample timing when copying compatible audio to M4A. |
+| AAC and surround audio import | Compare original configurations, packets and seek across MP4/MOV/fMP4, MKV and MPEG-TS. Verify original ADTS headers, exact frame duration, and repeated seek. Preserve video access when an ISO BMFF audio entry is unmapped. |
 | Chained Ogg Opus | Keep one track with stable description indices. Restart decoding at each link, preserve its absolute audible start, and verify seek and WAV sample counts. |
 | ProRes MOV with LPCM | On macOS, preview and seek the 422 family on the LPCM clock. Exercise 422 profile encoding and 4444/XQ packed 16-bit alpha round trips. Verify MOV picture timing and LPCM readback. |
 | AIFF and CAF LPCM | Read and write packed mono/stereo PCM, preview and seek on the sample clock, and verify sample counts with independent Core Audio readback. |

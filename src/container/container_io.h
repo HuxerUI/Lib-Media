@@ -159,7 +159,6 @@ struct Mp3FrameHeader {
 std::optional<Mp3FrameHeader> ParseMp3FrameHeader(ByteView bytes);
 bool Mp3FrameRestartable(ByteView bytes, const Mp3FrameHeader& header);
 
-MediaSampleDescription DescribeAdts(ByteView header);
 ByteView AacLcInitialization(ByteView config);
 std::uint64_t AddOffset(std::uint64_t offset, std::uint64_t size);
 std::int64_t AddTime(std::int64_t time, std::int64_t delta);
@@ -247,15 +246,15 @@ void ValidateAiff(std::span<const MediaTrack> tracks);
 std::unique_ptr<ContainerReader> OpenCafReader(ContainerInput input);
 std::unique_ptr<ContainerWriter> OpenCafWriter(ContainerOutput output, std::span<const MediaTrack> tracks);
 void ValidateCaf(std::span<const MediaTrack> tracks);
-std::unique_ptr<ContainerReader> OpenAdtsReader(ContainerInput input);
+std::unique_ptr<ContainerReader> OpenAdtsReader(ContainerInput input, std::optional<MediaAudioMetadata> metadata);
 std::unique_ptr<ContainerWriter> OpenAdtsWriter(ContainerOutput output, std::span<const MediaTrack> tracks);
 void ValidateAdts(std::span<const MediaTrack> tracks);
 std::unique_ptr<ContainerReader> OpenOggReader(ContainerInput input);
 std::unique_ptr<ContainerWriter> OpenOggWriter(ContainerOutput output, std::span<const MediaTrack> tracks);
 void ValidateOgg(std::span<const MediaTrack> tracks);
 std::unique_ptr<ContainerReader> OpenFlacReader(ContainerInput input);
-std::unique_ptr<ContainerReader> OpenMp3Reader(ContainerInput input);
-bool LooksLikeMp3(ByteView bytes);
+std::optional<MediaAudioMetadata> ReadLeadingId3(ContainerInput& input);
+std::unique_ptr<ContainerReader> OpenMp3Reader(ContainerInput input, std::optional<MediaAudioMetadata> metadata);
 std::unique_ptr<ContainerReader> OpenMp4Reader(ContainerInput input, std::optional<ContainerFormat> hint,
                                                ContainerInputMode mode);
 std::unique_ptr<ContainerWriter> OpenMp4Writer(ContainerOutput output, ContainerFormat format,

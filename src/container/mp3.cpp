@@ -258,8 +258,8 @@ std::optional<Mp3Timing> ReadVbri(ByteView frame, const Mp3FrameHeader& header) 
 
 class Mp3Reader final : public FramedAudioReader {
 public:
-  explicit Mp3Reader(ContainerInput input) : FramedAudioReader(std::move(input), ContainerFormat::Mp3) {
-    auto metadata = ReadId3(this->input);
+  Mp3Reader(ContainerInput input, std::optional<MediaAudioMetadata> metadata)
+      : FramedAudioReader(std::move(input), ContainerFormat::Mp3) {
     const auto first = ParseMp3FrameHeader(this->input.Peek(4));
     if (!first) Fail(Bad, "Missing MPEG Layer III frame");
     info_ = *first;
@@ -272,7 +272,7 @@ public:
         .descriptions = {{.codec = CodecId::Mp3, .sample_rate = info_.rate, .channel_count = info_.channels}},
                      .priming_samples = timing ? timing->delay : std::nullopt,
                      .padding_samples = timing ? timing->padding : std::nullopt};
-    if (HasAudioMetadata(metadata)) audio_metadata = std::move(metadata);
+    if (metadata && HasAudioMetadata(*metadata)) audio_metadata = std::move(metadata);
     Begin(std::move(track), timing ? timing->samples : std::nullopt);
   }
 
@@ -393,12 +393,13 @@ private:
 };
 } // namespace
 
-bool LooksLikeMp3(ByteView bytes) {
-  return TagPrefix(bytes) || ParseMp3FrameHeader(bytes).has_value();
+std::optional<MediaAudioMetadata> ReadLeadingId3(ContainerInput& input) {
+  if (TagPrefix(input.Peek(3))) return ReadId3(input);
+  return {};
 }
 
-std::unique_ptr<ContainerReader> OpenMp3Reader(ContainerInput input) {
-  return std::make_unique<Mp3Reader>(std::move(input));
+std::unique_ptr<ContainerReader> OpenMp3Reader(ContainerInput input, std::optional<MediaAudioMetadata> metadata) {
+  return std::make_unique<Mp3Reader>(std::move(input), std::move(metadata));
 }
 
 void ValidateMp3(std::span<const MediaTrack> tracks) {

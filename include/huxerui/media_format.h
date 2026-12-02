@@ -141,6 +141,9 @@ enum class CodecId {
   Mp3,      ///< Complete MPEG Layer III frames.
   Opus,     ///< Opus coded audio. Trim uses the 48 kHz decoded sample grid.
   Vorbis,   ///< Vorbis I audio. The first packet after opening or seeking primes the overlap window.
+  Ac3,      ///< Dolby Digital compressed audio.
+  Eac3,     ///< Dolby Digital Plus compressed audio.
+  Dts,      ///< DTS compressed audio. Transport stream import supports DTS Core.
 
   Alac,     ///< Apple Lossless Audio Codec.
   Flac,     ///< Complete native FLAC frames.

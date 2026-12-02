@@ -32,9 +32,15 @@ std::unique_ptr<ContainerReader> OpenReader(ContainerInput input, std::optional<
     if (box == Tag("ftyp") || box == Tag("moov") || box == Tag("mdat") || box == Tag("free") || box == Tag("wide"))
       recognized = ContainerFormat::Mp4;
   }
-  if (!recognized && prefix.size() >= 2 && (Number<std::uint16_t>(prefix) & 0xfff6) == 0xfff0)
-    recognized = ContainerFormat::Adts;
-  if (!recognized && LooksLikeMp3(prefix)) recognized = ContainerFormat::Mp3;
+  std::optional<MediaAudioMetadata> id3;
+  if (!recognized) {
+    id3 = ReadLeadingId3(input);
+    const auto audio = input.Peek(7);
+    if (audio.size() >= 2 && (Number<std::uint16_t>(audio) & 0xfff6) == 0xfff0)
+      recognized = ContainerFormat::Adts;
+    else if (id3 || ParseMp3FrameHeader(audio))
+      recognized = ContainerFormat::Mp3;
+  }
 
   std::optional<CodecId> annex;
   if (!recognized && (!hint || *hint == ContainerFormat::Srt || *hint == ContainerFormat::WebVtt))
@@ -57,10 +63,10 @@ std::unique_ptr<ContainerReader> OpenReader(ContainerInput input, std::optional<
     case ContainerFormat::Rf64: return OpenWaveReader(std::move(input), *recognized);
     case ContainerFormat::Aiff: return OpenAiffReader(std::move(input));
     case ContainerFormat::Caf: return OpenCafReader(std::move(input));
-    case ContainerFormat::Adts: return OpenAdtsReader(std::move(input));
+    case ContainerFormat::Adts: return OpenAdtsReader(std::move(input), std::move(id3));
     case ContainerFormat::Ogg: return OpenOggReader(std::move(input));
     case ContainerFormat::Flac: return OpenFlacReader(std::move(input));
-    case ContainerFormat::Mp3: return OpenMp3Reader(std::move(input));
+    case ContainerFormat::Mp3: return OpenMp3Reader(std::move(input), std::move(id3));
     case ContainerFormat::MpegTs: return OpenMpegTsReader(std::move(input));
     case ContainerFormat::Avi: return OpenAviReader(std::move(input));
     case ContainerFormat::AnnexB: return OpenAnnexBReader(std::move(input), *annex);

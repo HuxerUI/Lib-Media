@@ -75,19 +75,38 @@ std::optional<SeekPoint> IndexedImport::Find(std::uint32_t id, MediaTimestamp ti
   const auto chosen = locate(reference, time, direction);
   if (!chosen) return {};
   const auto& entry = entries_[*chosen];
+  const auto preroll = [&](std::size_t track, std::size_t anchor) {
+    const auto& packet = entries_[anchor].packet;
+    const auto description = packet.sample_description_index;
+    if (tracks[track].descriptions[description - 1].codec != CodecId::Aac) return anchor;
+    const auto& points = anchors_[track];
+    const auto at = std::lower_bound(points.begin(), points.end(), anchor, [&](std::size_t left, std::size_t right) {
+      const auto order = entries_[left].packet.pts->Compare(*entries_[right].packet.pts);
+      return order == 0 ? left < right : order < 0;
+    });
+    if (at == points.begin()) return anchor;
+    const auto previous = *std::prev(at);
+    const auto& before = entries_[previous].packet;
+    if (previous >= anchor || before.sample_description_index != description || !before.duration) return anchor;
+    const auto scale = CommonScale(before.pts->timescale, before.duration->timescale);
+    const auto end = MediaTimestamp{AddTime(ExactTicks(*before.pts, scale), ExactTicks(*before.duration, scale)), scale};
+    return end == packet.pts ? previous : anchor;
+  };
+  const auto decode = preroll(reference, *chosen);
   if (seek) {
-    cursor_ = *chosen;
+    cursor_ = decode;
     seek_floors_.fill(0);
-    seek_floors_[reference] = *chosen;
+    seek_floors_[reference] = decode;
     for (std::size_t i = 0; i < tracks.size(); ++i) {
       if (i == reference || (!selected.empty() && std::ranges::find(selected, tracks[i].id) == selected.end())) continue;
-      const auto floor = locate(i, *entry.packet.pts, SeekDirection::AtOrBefore);
-      seek_floors_[i] = floor ? *floor : locate(i, *entry.packet.pts, SeekDirection::AtOrAfter).value_or(entries_.size());
+      auto floor = locate(i, *entry.packet.pts, SeekDirection::AtOrBefore);
+      if (!floor) floor = locate(i, *entry.packet.pts, SeekDirection::AtOrAfter);
+      seek_floors_[i] = floor ? preroll(i, *floor) : entries_.size();
       cursor_ = std::min(cursor_, seek_floors_[i]);
     }
   }
-  return SeekPoint{id, *entry.packet.pts, SeekPoint::Kind::Independent, entry.offset,
-      *entry.packet.pts};
+  return SeekPoint{id, *entry.packet.pts, decode == *chosen ? SeekPoint::Kind::Independent : SeekPoint::Kind::NeedsPreroll,
+      entry.offset, *entries_[decode].packet.pts};
 }
 
 } // namespace huxerui::media::detail

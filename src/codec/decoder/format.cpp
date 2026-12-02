@@ -114,6 +114,8 @@ CodecResult<unsigned> AudioSampleLimit(const AudioDecoderConfig& config) {
         if (!info.Succeeded()) return R::Failure(info.Error());
         return matches(info.Value().sample_rate, info.Value().channels, 1024);
       }
+      case CodecId::Ac3: case CodecId::Eac3: case CodecId::Dts:
+        return R::Failure(Error(CodecErrorCode::Unsupported, "This imported audio codec has no Lib-Media decoder"));
       case CodecId::Alac: {
 #if defined(__APPLE__) && (TARGET_OS_OSX || TARGET_OS_IOS)
         const auto info = ParseAlac(config.initialization_data, ContainerErrorCode::InvalidArgument);

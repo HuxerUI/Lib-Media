@@ -1,7 +1,7 @@
 #include "annex_b.h"
+#include "audio_import.h"
 #include "codec/common.h"
 
-#include <cstdlib>
 #include <map>
 
 namespace huxerui::media::detail {
@@ -78,19 +78,50 @@ std::int64_t Unwrap(std::int64_t value, std::optional<std::int64_t> previous) {
   return value;
 }
 
+CodecId ProgramCodec(unsigned type, ByteView descriptors) {
+  switch (type) {
+    case 0x1b: return CodecId::H264;
+    case 0x24: return CodecId::Hevc;
+    case 0x0f: return CodecId::Aac;
+    case 0x81: return CodecId::Ac3;
+    case 0x87: return CodecId::Eac3;
+    case 0x82: return CodecId::Dts;
+    default: break;
+  }
+  if (type != 0x06) return CodecId::Unknown;
+  while (!descriptors.empty()) {
+    const auto tag = Octet(descriptors, 0);
+    const auto data = Slice(descriptors, 2, Octet(descriptors, 1));
+    if (tag == 0x6a) return CodecId::Ac3;
+    if (tag == 0x7a) return CodecId::Eac3;
+    if (tag == 0x7b) return CodecId::Dts;
+    if (tag == 5 && data.size() >= 4) {
+      switch (Number<std::uint32_t>(data)) {
+        case Tag("AC-3"): return CodecId::Ac3;
+        case Tag("EAC3"): return CodecId::Eac3;
+        case Tag("DTS1"): case Tag("DTS2"): case Tag("DTS3"): return CodecId::Dts;
+        default: break;
+      }
+    }
+    descriptors = descriptors.subspan(2 + data.size());
+  }
+  return CodecId::Unknown;
+}
+
 struct Pes {
   ByteView data;
-  std::int64_t pts, dts;
+  std::optional<std::int64_t> pts, dts;
 };
 
 Pes ParsePes(ByteView bytes, std::optional<std::int64_t> previous) {
-  if (bytes.size() < 14 || (Number<std::uint32_t>(bytes) >> 8) != 1 || (Octet(bytes, 6) & 0xc0) != 0x80)
+  if (bytes.size() < 9 || (Number<std::uint32_t>(bytes) >> 8) != 1 || (Octet(bytes, 6) & 0xc0) != 0x80)
     Fail(Invalid, "Invalid MPEG-TS PES header");
   const auto length = Number<std::uint16_t>(bytes, 4);
   if (length) bytes = Slice(bytes, 0, std::size_t(length) + 6);
   const auto header = Slice(bytes, 9, Octet(bytes, 8));
   const auto mode = Octet(bytes, 7) >> 6;
-  if (mode != 2 && mode != 3) Fail(Unsupported, "MPEG-TS PES requires presentation timestamps");
+  if (!mode) return {bytes.subspan(9 + header.size()), {}, {}};
+  if (mode == 1) Fail(Invalid, "Invalid MPEG-TS PES timestamp flags");
   const auto dts = Unwrap(mode == 3 ? ReadTime(Slice(header, 5, 5), 1) : ReadTime(header, 2), previous);
   const auto pts = mode == 3 ? Unwrap(ReadTime(header, 3), dts) : dts;
   return {bytes.subspan(9 + header.size()), pts, dts};
@@ -105,6 +136,8 @@ public:
       ParsePacket(ByteView(bytes).subspan(offset, PacketBytes), offset);
     for (auto& [pid, stream] : streams_) {
       Flush(stream);
+      if (!stream.partial.empty()) Fail(Invalid, "MPEG-TS ends inside an audio frame");
+      FlushDolby(stream);
       if (stream.pending_video) {
         stream.pending_video->packet.duration = stream.last_delta;
         Queue(std::move(*stream.pending_video));
@@ -112,11 +145,10 @@ public:
       if (stream.video && stream.video->Description().codec != CodecId::Unknown)
         tracks.push_back({.id = stream.id, .kind = TrackKind::Video, .timescale = Clock,
             .descriptions = {stream.video->Description()}});
-      if (stream.audio)
-        tracks.push_back({.id = stream.id, .kind = TrackKind::Audio, .timescale = stream.next_audio->timescale,
-            .descriptions = {std::move(*stream.audio)}});
+      if (!stream.rejected && !stream.audio.descriptions.empty())
+        tracks.push_back(std::move(stream.audio));
     }
-    if (tracks.empty()) Fail(Unsupported, "MPEG-TS program has no supported AVC, HEVC, or AAC streams");
+    if (tracks.empty()) Fail(Unsupported, "MPEG-TS program has no supported audio or video streams");
     if (packets_.empty()) Fail(Invalid, "MPEG-TS program has no supported packets");
     const auto earliest = std::ranges::min_element(packets_, [](const auto& a, const auto& b) {
       return a.packet.pts->Compare(*b.packet.pts) < 0;
@@ -138,13 +170,19 @@ private:
   };
   struct Stream {
     Stream(std::uint32_t id, CodecId codec) : id(id), codec(codec) {
-      if (codec != CodecId::Aac) video.emplace(codec);
+      if (codec == CodecId::H264 || codec == CodecId::Hevc) video.emplace(codec);
+      else audio = {.id = id, .kind = TrackKind::Audio, .timescale = Clock};
     }
     std::uint32_t id;
     CodecId codec;
     std::optional<AnnexBTrack> video;
-    std::optional<MediaSampleDescription> audio;
-    std::optional<MediaTimestamp> next_audio;
+    MediaTrack audio;
+    MediaTimestamp audio_pts{0, 0}, audio_dts{0, 0};
+    Bytes partial;
+    std::uint64_t partial_offset = 0;
+    std::optional<IndexedPacket> pending_dolby;
+    Bytes dolby;
+    bool rejected = false;
     std::optional<std::int64_t> last_dts;
     std::optional<IndexedPacket> pending_video;
     std::optional<MediaTimestamp> last_delta;
@@ -194,9 +232,8 @@ private:
       const auto type = Octet(entries, 0);
       const auto pid = Number<std::uint16_t>(entries, 1) & 0x1fff;
       const auto size = Number<std::uint16_t>(entries, 3) & 0xfff;
-      entries = entries.subspan(Slice(entries, 0, 5 + size).size());
-      const auto codec = type == 0x1b ? CodecId::H264 : type == 0x24 ? CodecId::Hevc :
-          type == 0x0f ? CodecId::Aac : CodecId::Unknown;
+      const auto codec = ProgramCodec(type, Slice(entries, 5, size));
+      entries = entries.subspan(5 + size);
       if (codec == CodecId::Unknown) continue;
       if (streams_.size() == MaxContainerTracks)
         Fail(ContainerErrorCode::LimitExceeded, "MPEG-TS program has too many supported streams");
@@ -213,6 +250,7 @@ private:
     const auto control = Octet(packet, 3);
     const auto stream = streams_.find(pid);
     if (pid && pid != pmt_pid_ && stream == streams_.end()) return;
+    if (stream != streams_.end() && stream->second.rejected) return;
     if ((control & 0xc0) || !(control & 0x30)) Fail(Unsupported, "MPEG-TS packet is scrambled or has invalid adaptation");
     std::size_t data = 4;
     if (control & 0x20) {
@@ -234,6 +272,7 @@ private:
       auto& state = stream->second;
       if (start) {
         Flush(state);
+        if (state.rejected) return;
         state.offset = offset;
       } else if (state.bytes.empty()) return;
       if (payload.size() > MaxContainerPacket - state.bytes.size())
@@ -245,49 +284,136 @@ private:
   void Flush(Stream& stream) {
     if (stream.bytes.empty()) return;
     const auto pes = ParsePes(stream.bytes, stream.last_dts ? stream.last_dts : clock_);
-    if (stream.last_dts && pes.dts <= *stream.last_dts)
-      Fail(Unsupported, "MPEG-TS decode timestamps must increase");
-    stream.last_dts = clock_ = pes.dts;
+    if (pes.dts) {
+      if (stream.video && stream.last_dts && *pes.dts <= *stream.last_dts)
+        Fail(Unsupported, "MPEG-TS video decode timestamps must increase");
+      stream.last_dts = clock_ = pes.dts;
+    }
     if (stream.video) {
+      if (!pes.pts) Fail(Unsupported, "MPEG-TS video PES requires presentation timestamps");
       const auto nals = SplitAnnexB(pes.data);
       if (auto packet = stream.video->Convert(nals, stream.id)) {
-        packet->pts = MediaTimestamp{pes.pts, Clock};
-        packet->dts = MediaTimestamp{pes.dts, Clock};
+        packet->pts = MediaTimestamp{*pes.pts, Clock};
+        packet->dts = MediaTimestamp{*pes.dts, Clock};
         if (stream.pending_video) {
-          stream.last_delta = MediaTimestamp{SubTime(pes.dts, stream.pending_video->packet.dts->ticks), Clock};
+          stream.last_delta = MediaTimestamp{SubTime(*pes.dts, stream.pending_video->packet.dts->ticks), Clock};
           stream.pending_video->packet.duration = stream.last_delta;
           Queue(std::move(*stream.pending_video));
         }
         stream.pending_video = IndexedPacket{std::move(*packet), stream.offset};
       }
-    } else ReadAudio(stream, pes);
+    } else {
+      try {
+        ReadAudio(stream, pes);
+      } catch (const ContainerError& error) {
+        if (error.code != Unsupported) throw;
+        stream.rejected = true;
+        stream.partial.clear();
+        stream.pending_dolby.reset();
+        stream.dolby.clear();
+        std::erase_if(packets_, [&](const IndexedPacket& item) { return item.packet.track_id == stream.id; });
+      }
+    }
     stream.bytes.clear();
   }
 
+  void FlushDolby(Stream& stream) {
+    if (!stream.pending_dolby) return;
+    auto item = *std::exchange(stream.pending_dolby, {});
+    item.packet.data = Own(std::exchange(stream.dolby, {}));
+    Queue(std::move(item));
+  }
+
   void ReadAudio(Stream& stream, const Pes& pes) {
+    const auto carried = stream.partial.size();
+    auto offset = stream.offset;
     auto data = pes.data;
-    bool first = true;
-    while (!data.empty()) {
-      const auto description = DescribeAdts(Slice(data, 0, 7));
-      const auto size = (Number<std::uint32_t>(data, 2) >> 5) & 0x1fff;
-      const auto header = Octet(data, 1) & 1 ? 7u : 9u;
-      if (size <= header) Fail(Invalid, "MPEG-TS ADTS frame has no payload");
-      if (stream.audio && stream.audio->initialization_data != description.initialization_data) Fail(Unsupported, "MPEG-TS AAC configuration changed");
-      stream.audio = description;
-      const auto rate = *description.sample_rate;
-      const auto scale = CommonScale(rate, Clock);
-      const MediaTimestamp timestamp{ExactTicks({pes.pts, Clock}, scale), scale};
-      if (!stream.next_audio) stream.next_audio = timestamp;
-      else if (first && std::abs(SubTime(timestamp.ticks, stream.next_audio->ticks)) > scale / Clock)
-        Fail(Unsupported, "MPEG-TS AAC PES timestamps are discontinuous");
-      first = false;
-      const auto payload = Slice(data, header, size - header);
-      const MediaTimestamp length{1024, rate};
-      Queue({{stream.id, Own(Bytes(payload.begin(), payload.end())), *stream.next_audio, *stream.next_audio, length, true},
-          stream.offset});
-      stream.next_audio->ticks = AddTime(stream.next_audio->ticks, ExactTicks(length, scale));
-      data = data.subspan(size);
+    Bytes joined;
+    if (carried) {
+      joined = std::exchange(stream.partial, {});
+      Append(joined, data);
+      data = joined;
+      offset = stream.partial_offset;
     }
+    const auto bytes = data.size();
+    bool anchored = false;
+    while (!data.empty()) {
+      const bool new_frame = bytes - data.size() >= carried;
+      if (new_frame) offset = stream.offset;
+      if (data.size() < (stream.codec == CodecId::Dts ? 12u : 7u)) {
+        if (new_frame && !anchored) AnchorAudio(stream, pes);
+        break;
+      }
+      std::optional<AdtsFrame> adts;
+      AudioSyncFrame frame;
+      if (stream.codec == CodecId::Aac) {
+        adts = ReadAdtsFrame(data);
+        frame = {adts->duration, adts->size, adts->description.channel_count.value_or(0)};
+      } else {
+        frame = ReadAudioSyncFrame(stream.codec, data);
+      }
+      if (new_frame && !anchored && !frame.dependent) {
+        AnchorAudio(stream, pes);
+        anchored = true;
+      }
+      if (frame.size > data.size()) break;
+      const auto raw = data.first(frame.size);
+      data = data.subspan(frame.size);
+      if (frame.dependent) {
+        if (!stream.pending_dolby || stream.pending_dolby->packet.duration != frame.duration)
+          Fail(Unsupported, "MPEG-TS E-AC-3 dependent frame has no matching independent frame");
+        if (raw.size() > MaxContainerPacket - stream.dolby.size())
+          Fail(ContainerErrorCode::LimitExceeded, "MPEG-TS E-AC-3 access unit exceeds its byte limit");
+        Append(stream.dolby, raw);
+        continue;
+      }
+      auto description = adts ? std::move(adts->description) :
+          MediaSampleDescription{.codec = stream.codec, .sample_rate = frame.duration.timescale};
+      if (frame.channels) description.channel_count = frame.channels;
+      const auto index = RegisterAudioDescription(stream.audio, std::move(description));
+      const auto scale = CommonScale(stream.audio_pts.timescale, CommonScale(frame.duration.timescale, Clock));
+      stream.audio.timescale = CommonScale(*stream.audio.timescale, scale);
+      const auto pts = MediaTimestamp{ExactTicks(stream.audio_pts, scale), scale};
+      const auto dts = MediaTimestamp{ExactTicks(stream.audio_dts, scale), scale};
+      if (adts) {
+        Queue({MakeAdtsPacket(Own(Bytes(raw.begin(), raw.end())), *adts, stream.id, index, pts, dts), offset});
+      } else {
+        ContainerPacket packet{stream.id, {}, pts, dts, frame.duration, true, {}, index};
+        if (stream.codec == CodecId::Eac3) {
+          FlushDolby(stream);
+          stream.dolby.assign(raw.begin(), raw.end());
+          stream.pending_dolby = IndexedPacket{std::move(packet), offset};
+        } else {
+          packet.data = Own(Bytes(raw.begin(), raw.end()));
+          Queue({std::move(packet), offset});
+        }
+      }
+      const auto delta = ExactTicks(frame.duration, scale);
+      stream.audio_pts = {AddTime(pts.ticks, delta), scale};
+      stream.audio_dts = {AddTime(dts.ticks, delta), scale};
+    }
+    if (!data.empty()) {
+      stream.partial.assign(data.begin(), data.end());
+      stream.partial_offset = offset;
+    }
+  }
+
+  void AnchorAudio(Stream& stream, const Pes& pes) {
+    if (!pes.pts) {
+      if (!stream.audio_pts.timescale) Fail(Unsupported, "MPEG-TS audio requires an initial presentation timestamp");
+      return;
+    }
+    if (stream.audio_pts.timescale) {
+      const auto scale = stream.audio_pts.timescale;
+      const auto pts = ExactTicks({*pes.pts, Clock}, scale);
+      const auto dts = ExactTicks({*pes.dts, Clock}, scale);
+      const auto tolerance = std::int64_t(scale / Clock);
+      const auto pts_delta = SubTime(pts, stream.audio_pts.ticks);
+      const auto dts_delta = SubTime(dts, stream.audio_dts.ticks);
+      if (pts_delta >= -tolerance && pts_delta <= tolerance && dts_delta >= -tolerance && dts_delta <= tolerance) return;
+    }
+    stream.audio_pts = {*pes.pts, Clock};
+    stream.audio_dts = {*pes.dts, Clock};
   }
 
   Section pat_, pmt_;

@@ -504,7 +504,7 @@ void ValidateMatroska(ContainerFormat format, std::span<const MediaTrack> tracks
             track.priming_samples.value_or(0) > vorbis.MaxSamples())
           Fail(BadArgument, "Matroska Vorbis track does not match its headers or sample clock");
       } else {
-        const auto aac = ParseAac(description.initialization_data);
+        const auto aac = ParseAac(AacLcInitialization(description.initialization_data));
         if (!aac.Succeeded()) Fail(Unsupported, aac.Error().message);
         if (description.sample_rate != aac.Value().sample_rate || description.channel_count != aac.Value().channels)
           Fail(BadArgument, "Matroska AAC track does not match AudioSpecificConfig");

@@ -1,68 +1,96 @@
-#include "container_io.h"
+#include "audio_import.h"
 
 #include "codec/common.h"
+#include "framed_audio.h"
 
 #include <array>
 
 namespace huxerui::media::detail {
 
-MediaSampleDescription DescribeAdts(std::span<const std::byte> header) {
-  const auto first = Number<std::uint16_t>(header);
-  if ((first & 0xfff6) != 0xfff0) Fail(ContainerErrorCode::InvalidData, "Invalid ADTS synchronization or layer");
-  if ((first & 8) || (Number<std::uint8_t>(header, 6) & 3))
-    Fail(ContainerErrorCode::Unsupported, "ADTS requires MPEG-4 with one raw block per frame");
-  const auto coding = Number<std::uint16_t>(header, 2);
-  const auto object = ((coding >> 14) & 3) + 1;
-  const auto rate_index = (coding >> 10) & 15;
-  const auto channels = (coding >> 6) & 7;
-  MediaSampleDescription description;
-  Put<std::uint16_t>(description.initialization_data,
-      static_cast<std::uint16_t>((object << 11) | (rate_index << 7) | (channels << 3)));
-  auto config = ParseAac(description.initialization_data);
-  if (!config.Succeeded()) Fail(ContainerErrorCode::Unsupported, config.Error().message);
-  description.codec = CodecId::Aac;
-  description.sample_rate = config.Value().sample_rate;
-  description.channel_count = config.Value().channels;
-  return description;
-}
-
 namespace {
 
 class AdtsReader final : public ContainerReader {
 public:
-  explicit AdtsReader(ContainerInput input) : ContainerReader(std::move(input), ContainerFormat::Adts) {
-    auto description = DescribeAdts(this->input.Peek(7));
-    start = next_ = MediaTimestamp{0, *description.sample_rate};
+  AdtsReader(ContainerInput source, std::optional<MediaAudioMetadata> metadata)
+      : ContainerReader(std::move(source), ContainerFormat::Adts) {
+    auto first = ReadAdtsFrame(input.Peek(7));
+    start = next_ = MediaTimestamp{0, first.duration.timescale};
+    first_audible_pts[0] = start;
     tracks.push_back({.id = 1, .kind = TrackKind::Audio, .timescale = next_.timescale,
-                      .descriptions = {std::move(description)}});
+                      .descriptions = {std::move(first.description)}});
+    if (metadata && HasAudioMetadata(*metadata)) audio_metadata = std::move(metadata);
+    if (input.Size()) IndexFrames();
   }
 
   std::optional<ContainerPacket> Read() override {
-    std::array<std::byte, 7> header;
-    if (!input.ReadExact(header)) {
+    const auto bytes = input.Peek(7);
+    if (bytes.empty()) {
       duration = next_;
       return {};
     }
-    auto description = DescribeAdts(header);
-    const auto size = (Number<std::uint32_t>(header, 2) >> 5) & 0x1fff;
-    const auto crc = Number<std::uint8_t>(header, 1) & 1 ? 0u : 2u;
-    if (size <= header.size() + crc) Fail(ContainerErrorCode::InvalidData, "ADTS frame has no payload");
-    input.Skip(crc);
-    auto bytes = Own(input.ReadBytes(size - header.size() - crc));
-
-    // Maintain one exact timeline even when a later frame changes the sample clock.
-    const auto rate = *description.sample_rate;
-    const auto scale = CommonScale(next_.timescale, rate);
-    const auto length = MediaTimestamp{1024, rate};
-    const auto index = RegisterAudioDescription(tracks.front(), std::move(description));
-    ContainerPacket packet{1, std::move(bytes), next_, next_, length, true, {}, index};
-    next_ = {AddTime(ExactTicks(next_, scale), ExactTicks(length, scale)), scale};
-    tracks.front().timescale = scale;
+    auto header = ReadAdtsFrame(bytes);
+    auto frame = Own(input.ReadBytes(header.size));
+    const auto index = RegisterAudioDescription(tracks.front(), std::move(header.description));
+    auto packet = MakeAdtsPacket(std::move(frame), header, 1, index, next_, next_);
+    Advance(next_, header.duration);
     return packet;
   }
 
+  std::optional<MediaPresentationRange> PresentationRange(std::size_t) const override {
+    if (duration) return MediaPresentationRange{*start, *duration};
+    return {};
+  }
+
+  std::optional<SeekPoint> Find(std::uint32_t id, MediaTimestamp target, SeekDirection direction, bool seek) override {
+    if (index_.empty()) return ContainerReader::Find(id, target, direction, seek);
+    auto anchor = std::lower_bound(index_.begin(), index_.end(), target, [](const Position& frame, MediaTimestamp time) {
+      return frame.pts.Compare(time) < 0;
+    });
+    if (direction == SeekDirection::AtOrBefore && (anchor == index_.end() || anchor->pts != target)) {
+      if (anchor == index_.begin()) return {};
+      --anchor;
+    }
+    if (anchor == index_.end()) return {};
+    auto decode = anchor;
+    if (anchor != index_.begin() && std::prev(anchor)->description == anchor->description) --decode;
+    if (seek) {
+      input.Seek(decode->offset);
+      next_ = decode->pts;
+    }
+    return SeekPoint{id, anchor->pts, decode == anchor ? SeekPoint::Kind::Independent : SeekPoint::Kind::NeedsPreroll,
+                     anchor->offset, decode->pts};
+  }
+
 private:
+  struct Position {
+    std::uint64_t offset;
+    MediaTimestamp pts;
+    std::uint32_t description;
+  };
+
+  void Advance(MediaTimestamp& time, MediaTimestamp length) {
+    const auto scale = CommonScale(time.timescale, length.timescale);
+    time = {AddTime(ExactTicks(time, scale), ExactTicks(length, scale)), scale};
+    tracks.front().timescale = CommonScale(*tracks.front().timescale, scale);
+  }
+
+  void IndexFrames() {
+    const auto first = input.Position();
+    auto time = next_;
+    while (input.Position() < *input.Size()) {
+      if (index_.size() == MaxContainerSamples) Fail(ContainerErrorCode::LimitExceeded, "ADTS frame index exceeds its limit");
+      auto header = ReadAdtsFrame(input.Peek(7));
+      const auto index = RegisterAudioDescription(tracks.front(), std::move(header.description));
+      index_.push_back({input.Position(), time, index});
+      input.Skip(header.size);
+      Advance(time, header.duration);
+    }
+    duration = time;
+    input.Seek(first);
+  }
+
   MediaTimestamp next_;
+  std::vector<Position> index_;
 };
 
 class AdtsWriter final : public ContainerWriter {
@@ -108,7 +136,7 @@ void ValidateAdts(std::span<const MediaTrack> tracks) {
     Fail(ContainerErrorCode::Unsupported, "ADTS requires one raw AAC-LC track");
   const auto& track = tracks[0];
   const auto& description = track.descriptions.front();
-  const auto config = ParseAac(description.initialization_data);
+  const auto config = ParseAac(AacLcInitialization(description.initialization_data));
   if (!config.Succeeded()) Fail(ContainerErrorCode::Unsupported, config.Error().message);
   if (description.sample_rate != config.Value().sample_rate || description.channel_count != config.Value().channels ||
       (track.timescale && track.timescale != description.sample_rate))
@@ -117,8 +145,8 @@ void ValidateAdts(std::span<const MediaTrack> tracks) {
     Fail(ContainerErrorCode::Unsupported, "ADTS cannot preserve audio trim");
 }
 
-std::unique_ptr<ContainerReader> OpenAdtsReader(ContainerInput input) {
-  return std::make_unique<AdtsReader>(std::move(input));
+std::unique_ptr<ContainerReader> OpenAdtsReader(ContainerInput input, std::optional<MediaAudioMetadata> metadata) {
+  return std::make_unique<AdtsReader>(std::move(input), std::move(metadata));
 }
 
 std::unique_ptr<ContainerWriter> OpenAdtsWriter(ContainerOutput output, std::span<const MediaTrack> tracks) {

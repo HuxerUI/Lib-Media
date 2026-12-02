@@ -1,6 +1,7 @@
 #include <huxerui/media_codec.h>
 
 #include "codec/decoder/session.h"
+#include "container/container_io.h"
 
 namespace huxerui::media {
 namespace {
@@ -13,6 +14,12 @@ auto AudioBackend(const AudioDecoderConfig& config) {
   if (config.codec == CodecId::Flac && config.output.ChannelCount() > 2)
     return detail::MakeMultichannelFlacDecoderBackend;
   return detail::MakeDecoderBackend;
+}
+
+AudioDecoderConfig PlatformAudioConfig(AudioDecoderConfig config) {
+  if (config.codec == CodecId::Aac)
+    config.initialization_data.resize(detail::AacLcInitialization(config.initialization_data).size());
+  return config;
 }
 
 auto VideoBackend(const VideoDecoderConfig& config) {
@@ -96,12 +103,12 @@ AudioDecoder& AudioDecoder::operator=(AudioDecoder&& other) noexcept {
 }
 AudioDecoder::~AudioDecoder() { Close(); }
 CodecResult<AudioDecoder> AudioDecoder::Create(const AudioDecoderConfig& config) {
-  auto state = detail::DecoderState<AudioDecodeOutput>::Create(config, AudioBackend(config));
+  auto state = detail::DecoderState<AudioDecodeOutput>::Create(PlatformAudioConfig(config), AudioBackend(config));
   if (!state.Succeeded()) return CodecResult<AudioDecoder>::Failure(state.Error());
   return CodecResult<AudioDecoder>::Success(AudioDecoder(std::move(state).Value()));
 }
 void AudioDecoder::Probe(const AudioDecoderConfig& config, std::function<void(CodecResult<void>)> completion) {
-  ProbeConfig(config, std::move(completion));
+  ProbeConfig(PlatformAudioConfig(config), std::move(completion));
 }
 CodecResult<SubmitStatus> AudioDecoder::TrySubmit(const EncodedPacket& packet) { return state_ ? state_->Submit(packet) : Closed<SubmitStatus>(); }
 CodecResult<std::optional<AudioDecodeOutput>> AudioDecoder::TryRead() { return state_ ? state_->Read() : Closed<std::optional<AudioDecodeOutput>>(); }

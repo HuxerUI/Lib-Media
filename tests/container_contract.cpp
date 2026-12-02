@@ -785,6 +785,202 @@ void Adts(const fs::path& path) {
   Check(!Take(demux.Read()) && demux.Duration() == MediaTimestamp{next, 48000}, "Wrong ADTS end or duration");
 }
 
+void ImportedAdts(const fs::path& directory) {
+  using namespace media::detail;
+  const auto source = Path(fs::path(MEDIA_FIXTURES) / "container" / "import-heaac-v2.aac");
+  const auto original = Take(source.ReadBytes());
+  const auto first_size = (Number<std::uint32_t>(original, 2) >> 5) & 0x1fff;
+  Check((Number<std::uint8_t>(original, 1) & 9) == 9, "HE-AAC v2 fixture must have an unprotected MPEG-2 header");
+  Bytes tagged{std::byte{'I'}, std::byte{'D'}, std::byte{'3'}, std::byte{4}, std::byte{}, std::byte{},
+               std::byte{}, std::byte{}, std::byte{}, std::byte{}};
+  const auto clock_offset = tagged.size();
+  Append(tagged, ByteView(original).first(7));
+  tagged[clock_offset + 1] &= std::byte{0xfe};
+  const auto larger = first_size + 2;
+  tagged[clock_offset + 3] = (tagged[clock_offset + 3] & std::byte{0xfc}) | std::byte(larger >> 11);
+  tagged[clock_offset + 4] = std::byte((larger >> 3) & 255);
+  tagged[clock_offset + 5] = (tagged[clock_offset + 5] & std::byte{0x1f}) | std::byte((larger & 7) << 5);
+  tagged.insert(tagged.end(), {std::byte{0x19}, std::byte{0x37}});
+  Append(tagged, ByteView(original).subspan(7));
+  const auto file = Path(directory / "tagged-crc.aac");
+  Check(file.WriteBytes(tagged), "Could not stage ID3-prefixed CRC-protected ADTS");
+
+  auto reader = Take(MediaDemuxer::Open(Take(file.OpenRandomAccess())));
+  const auto indexed_range = reader.PresentationRange(1);
+  Check(reader.Format() == ContainerFormat::Adts && reader.Duration() == MediaTimestamp{16384, 24000} &&
+        indexed_range && indexed_range->start == MediaTimestamp{0, 1} &&
+        indexed_range->end == reader.Duration(), "ADTS index lost the initial presentation range");
+  const auto tracks = reader.Tracks();
+  const auto& description = tracks.front().descriptions.front();
+  Check(description.codec == CodecId::Aac && description.sample_rate == 24000 && description.channel_count == 1,
+        "ADTS description misidentified the HE-AAC v2 core");
+  const auto query = Take(reader.FindSeekPoint(1, {7000, 24000}, SeekDirection::AtOrAfter));
+  Check(query && query->presentation_time == MediaTimestamp{7168, 24000} &&
+        query->decode_start_pts == MediaTimestamp{6144, 24000}, "ADTS index missed an AAC preroll frame");
+  const auto index = *ReadPacket(reader);
+  Check(index.pts == MediaTimestamp{0, 1} && std::ranges::equal(index.adts_header.AsBytes(), ByteView(tagged).subspan(10, 9)) &&
+        std::ranges::equal(index.data.AsBytes(), ByteView(original).subspan(7, first_size - 7)),
+        "Non-consuming ADTS query changed the stream or lost its original bytes");
+
+  for (const auto frame : {12, 2, 15, 0}) {
+    const auto point = Take(reader.Seek(1, {1024 * frame, 24000}));
+    const auto start = Take(reader.Read());
+    const auto packet = ReadPacket(reader);
+    Check(point && point->presentation_time == MediaTimestamp{1024 * frame, 24000} &&
+          point->decode_start_pts == MediaTimestamp{1024 * std::max(0, frame - 1), 24000} &&
+          start && std::get<TrackDecodeStart>(*start).sample_description_index == 1 &&
+          packet && packet->pts == point->decode_start_pts, "Repeated ADTS seek did not restart the decode sequence");
+  }
+  auto sequential = Take(MediaDemuxer::Open(Take(file.OpenRead())));
+  Check(!sequential.Duration() && !sequential.PresentationRange(1), "Sequential ADTS exposed an invented initial duration");
+  while (ReadPacket(sequential)) {}
+  const auto range = sequential.PresentationRange(1);
+  Check(range && range->end == reader.Duration(), "Sequential ADTS did not publish the final presentation range");
+  tagged.pop_back();
+  Check(file.WriteBytes(tagged), "Could not stage truncated ADTS");
+  const auto truncated = MediaDemuxer::Open(Take(file.OpenRandomAccess()));
+  Check(!truncated.Succeeded() && truncated.Error().code == ContainerErrorCode::InvalidData,
+        "ADTS index accepted a truncated payload");
+}
+
+void AdtsAcrossPes(const fs::path& directory) {
+  using namespace media::detail;
+  const auto original = Take(Path(fs::path(MEDIA_FIXTURES) / "container" / "import-heaac-v2.aac").ReadBytes());
+  const auto size = (Number<std::uint32_t>(original, 2) >> 5) & 0x1fff;
+  const auto frame = ByteView(original).first(size);
+  Bytes transport;
+  const auto packet = [&](unsigned pid, unsigned continuity, ByteView payload) {
+    const auto adaptation = 183 - payload.size();
+    transport.insert(transport.end(), {std::byte{0x47}, std::byte(0x40 | (pid >> 8)), std::byte(pid & 255),
+                                      std::byte(0x30 | continuity), std::byte(adaptation)});
+    if (adaptation) {
+      transport.push_back(std::byte{0});
+      transport.insert(transport.end(), adaptation - 1, std::byte{255});
+    }
+    Append(transport, payload);
+  };
+  const auto table = [&](unsigned pid, std::initializer_list<unsigned> fields) {
+    Bytes data{std::byte{0}};
+    std::uint32_t crc = UINT32_MAX;
+    for (const auto byte : fields) {
+      data.push_back(std::byte(byte));
+      crc ^= byte << 24;
+      for (unsigned bit = 0; bit < 8; ++bit) crc = (crc << 1) ^ ((crc >> 31) ? 0x04c11db7u : 0);
+    }
+    Put(data, crc);
+    packet(pid, 0, data);
+  };
+  table(0, {0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00});
+  table(0x1000, {0x02, 0xb0, 18, 0, 1, 0xc1, 0, 0, 0xe1, 0, 0xf0, 0, 0x0f, 0xe1, 0, 0xf0, 0});
+  Bytes prefix{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xc0}, std::byte{0}, std::byte{11},
+               std::byte{0x80}, std::byte{0x80}, std::byte{5}, std::byte{0x21}, std::byte{0}, std::byte{1},
+               std::byte{0}, std::byte{1}};
+  Append(prefix, frame.first(3));
+  packet(0x100, 0, prefix);
+  Bytes suffix{std::byte{0}, std::byte{0}, std::byte{1}, std::byte{0xc0}, std::byte{0}, std::byte(size),
+               std::byte{0x80}, std::byte{0}, std::byte{0}};
+  Append(suffix, frame.subspan(3));
+  packet(0x100, 1, suffix);
+  const auto path = Path(directory / "adts-across-pes.ts");
+  Check(path.WriteBytes(transport), "Could not stage an ADTS header split across transport PES");
+  auto reader = Take(MediaDemuxer::Open(Take(path.OpenRandomAccess())));
+  const auto audio = ReadPacket(reader);
+  Check(audio && audio->pts == MediaTimestamp{0, 1} && audio->duration == MediaTimestamp{1024, 24000} &&
+        std::ranges::equal(audio->adts_header.AsBytes(), frame.first(7)) &&
+        std::ranges::equal(audio->data.AsBytes(), frame.subspan(7)) && !ReadPacket(reader),
+        "MPEG-TS lost audio bytes or timing across PES boundaries");
+}
+
+void ImportedCompressedAudio(const fs::path& directory) {
+  using namespace media::detail;
+  const auto fixtures = fs::path(MEDIA_FIXTURES) / "container";
+  const auto open = [&](const char* name) {
+    return Take(MediaDemuxer::Open(Take(Path(fixtures / name).OpenRandomAccess())));
+  };
+  const auto check_group = [&](const auto& names, bool aac) {
+    const std::array codecs = aac ? std::array{CodecId::Aac, CodecId::Aac, CodecId::Aac} :
+        std::array{CodecId::Ac3, CodecId::Eac3, CodecId::Dts};
+    const auto counts = aac ? std::array{16u, 16u, 25u} : std::array{7u, 7u, 16u};
+    const std::array configs{
+        Bytes{std::byte{0x13}, std::byte{0x10}, std::byte{0x56}, std::byte{0xe5}, std::byte{0x98}},
+        Bytes{std::byte{0x13}, std::byte{0x08}, std::byte{0x56}, std::byte{0xe5}, std::byte{0x9d}, std::byte{0x48}, std::byte{0x80}},
+        Bytes{std::byte{0x11}, std::byte{0xb0}, std::byte{0x56}, std::byte{0xe5}, std::byte{0x00}}};
+    std::array<std::vector<ContainerPacket>, 3> original;
+    for (const auto* name : names) {
+      auto reader = open(name);
+      const auto tracks = reader.Tracks();
+      Check(tracks.size() == 4 && tracks.front().kind == TrackKind::Video, "Import lost a video or audio track");
+      const auto ts = reader.Format() == ContainerFormat::MpegTs;
+      for (std::size_t i = 0; i < codecs.size(); ++i) {
+        const auto& track = tracks[i + 1];
+        const auto& description = track.descriptions.front();
+        Check(track.kind == TrackKind::Audio && description.codec == codecs[i], "Wrong imported audio codec");
+        if (aac && !ts) {
+          Check(description.initialization_data == configs[i] && description.sample_rate == 48000 &&
+                description.channel_count == (i == 2 ? 6u : 2u), "AAC import changed the ASC or decoded format");
+        } else if (!aac && reader.Format() == ContainerFormat::Mp4 && i < 2) {
+          Check(description.sample_entry == (i == 0 ? "ac-3" : "ec-3") && !description.initialization_data.empty(),
+                "MP4 lost its Dolby decoder configuration");
+        }
+        Take(reader.SelectTracks(std::span(&track.id, 1)));
+        auto linear = open(name);
+        Take(linear.SelectTracks(std::span(&track.id, 1)));
+        std::vector<ContainerPacket> packets;
+        while (auto packet = ReadPacket(linear)) {
+          Check(packet->pts && packet->duration && packet->duration->ticks > 0 &&
+                (packet->dts.has_value() == (reader.Format() != ContainerFormat::Matroska)),
+                "Imported audio lost its timing or invented Matroska DTS");
+          const bool has_adts = !packet->adts_header.AsBytes().empty();
+          Check(has_adts == (ts && aac), "Wrong ADTS header retention in transport packets");
+          packets.push_back(std::move(*packet));
+        }
+        Check(packets.size() == counts[i], "Import changed the audio packet count");
+        if (original[i].empty()) original[i] = packets;
+        for (std::size_t k = 0; k < packets.size(); ++k)
+          Check(std::ranges::equal(packets[k].data.AsBytes(), original[i][k].data.AsBytes()),
+                "Import changed an audio packet payload");
+        for (const auto index : {packets.size() - 2, std::size_t{3}}) {
+          const auto point = Take(reader.Seek(track.id, *packets[index].pts));
+          const auto result = ReadPacket(reader);
+          Check(point && result && result->pts == point->decode_start_pts &&
+                std::ranges::any_of(packets, [&](const ContainerPacket& packet) {
+                  return packet.pts == result->pts && packet.dts == result->dts &&
+                         std::ranges::equal(packet.data.AsBytes(), result->data.AsBytes());
+                }), "Audio seek did not return the original audio packet at its decode start");
+        }
+      }
+    }
+  };
+  check_group(std::array{"import-aac-profiles.mp4", "import-aac-profiles-frag.mp4", "import-aac-profiles.mov",
+                         "import-aac-profiles.mkv", "import-aac-profiles.ts"}, true);
+  check_group(std::array{"import-surround-tracks.mp4", "import-surround-tracks.mkv", "import-surround-tracks.ts"}, false);
+  auto pce = open("import-aac-pce.m4a");
+  Check(pce.Tracks().front().descriptions.front().channel_count == 6, "AAC program configuration lost its channel count");
+
+  for (const auto* name : {"import-aac-profiles.mp4", "import-aac-profiles-frag.mp4"}) {
+    auto opaque = Take(Path(fixtures / name).ReadBytes());
+    const auto tag = std::as_bytes(std::span("mp4a", 4));
+    const auto entry = std::ranges::search(opaque, tag);
+    Check(!entry.empty(), "Missing AAC sample entry in fixture");
+    std::ranges::copy(std::as_bytes(std::span("zzzz", 4)), entry.begin());
+    const auto path = Path(directory / "unknown-audio.mp4");
+    Check(path.WriteBytes(opaque), "Could not stage an unknown MP4 audio sample entry");
+    auto reader = Take(MediaDemuxer::Open(Take(path.OpenRandomAccess())));
+    const auto tracks = reader.Tracks();
+    const auto& description = tracks[1].descriptions.front();
+    Check(description.codec == CodecId::Unknown && description.framing == PacketFraming::ContainerSample &&
+          description.sample_entry == "zzzz" && !description.initialization_data.empty(),
+          "MP4 erased the source descriptor of an unknown audio track");
+    Take(reader.SelectTracks(std::span(&tracks[1].id, 1)));
+    const auto packet = ReadPacket(reader);
+    Check(packet && packet->pts && packet->dts && packet->duration, "Unknown audio track lost its original sample time");
+    Take(reader.SelectTracks(std::span(&tracks.front().id, 1)));
+    const auto point = Take(reader.Seek(tracks.front().id, {0, 1}, SeekDirection::AtOrAfter));
+    const auto picture = ReadPacket(reader);
+    Check(point && picture && picture->track_id == tracks.front().id, "Unknown audio track blocked video seek");
+  }
+}
+
 void AudioFormats(const fs::path& directory) {
   const auto fixtures = fs::path(MEDIA_FIXTURES) / "container";
   struct Sample {
@@ -2134,6 +2330,9 @@ int main(int argc, char** argv) {
     PcmContainers(path);
     CafPacketDurations(path);
     Adts(path / names[4]);
+    ImportedAdts(path);
+    AdtsAcrossPes(path);
+    ImportedCompressedAudio(path);
     Mov(path / names[5], true, ContainerFormat::Mov);
     Mov(path / names[6], true, ContainerFormat::Mp4);
     Mov(path / names[7], true, ContainerFormat::Mp4, true);

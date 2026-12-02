@@ -179,11 +179,14 @@ struct MediaSampleDescription {
   /// ALAC uses the 24-byte ALACSpecificConfig without the MP4 box header or version and flags. MOV timecode
   /// and timed metadata use the sample-entry payload after the reserved fields and data-reference index.
   /// Vorbis uses the three header packets in the Matroska `A_VORBIS` CodecPrivate layout.
+  /// AAC retains the original AudioSpecificConfig when present. ADTS supplies a core configuration derived
+  /// from the frame header. ISO BMFF AC-3, E-AC-3 and DTS retain the dac3, dec3 or ddts box payload when present.
+  /// An unknown ISO BMFF audio sample entry retains the entry payload after the data-reference index.
   /// AIFF, CAF, and MOV LPCM retain an ordered channel layout payload here when it has no equivalent speaker mask.
   Bytes initialization_data;
-  /// Audio samples per channel per second.
+  /// Audio samples per channel per second. For ADTS this describes the core clock, before any in-band SBR.
   std::optional<std::uint32_t> sample_rate;
-  /// Audio channel count.
+  /// Audio channel count. For ADTS this describes the core channel configuration, before any in-band PS.
   std::optional<std::uint32_t> channel_count;
   /// Speaker positions for decoded audio. Packed PCM uses ascending WAVE extensible bit order. A zero mask
   /// explicitly leaves the channels unassigned. Absence means the mapping did not supply a mask.
@@ -197,6 +200,7 @@ struct MediaSampleDescription {
   std::optional<VideoRectangle> visible;
   /// Four-character ISO BMFF or QuickTime sample entry for mappings that distinguish variants.
   /// HEVC retains hvc1 or hev1. ProRes retains its profile entry, such as apch. MOV data tracks use tmcd or mebx.
+  /// AC-3, E-AC-3, DTS, and opaque audio descriptions retain the original entry identifier.
   /// Empty selects hvc1 for HEVC or av01 for AV1. ProRes output requires an explicit profile entry.
   std::string sample_entry;
   /// Explicit pixel spacing from a video sample entry. Absence leaves the source's aspect unspecified.
@@ -319,6 +323,9 @@ struct ContainerPacket {
   std::uint32_t sample_description_index = 1;
   /// Retained Block attributes for Matroska output. Absence means no auxiliary fields are required.
   std::optional<MatroskaAttributes> matroska;
+  /// Original seven- or nine-byte ADTS header, including the CRC field if present. Empty for other packets.
+  /// Concatenate this header and data to recover the complete ADTS frame, including any in-band SBR or PS.
+  BufferReference adts_header = {};
 };
 
 /// @brief A covered index candidate or actual seek anchor on a reference track.

@@ -106,6 +106,7 @@ struct QueueLimits {
 struct AudioDecoderConfig {
   /// Two-byte AudioSpecificConfig for AAC-LC, 24-byte ALACSpecificConfig for ALAC, OpusHead for Opus,
   /// the 34-byte STREAMINFO payload for FLAC, or the Xiph-laced Matroska `A_VORBIS` headers for Vorbis.
+  /// AAC-LC configurations with the standard absent-SBR sync extension are also accepted.
   /// Leave empty for MPEG Layer III, whose complete frames carry their own configuration.
   Bytes initialization_data;
   /// Requested PCM format. Set the sample rate and channel layout to match the compressed stream.
