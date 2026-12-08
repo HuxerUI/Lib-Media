@@ -134,6 +134,10 @@ Encoded Encode(std::uint32_t rate, AudioChannelLayout layout, std::uint32_t tota
   Check(result.summary.input_samples == total && result.summary.encoded_samples == samples, "Audio sample accounting");
   Check(total ? result.summary.input_start == MediaTimestamp{rate, rate} : !result.summary.input_start, "Audio input anchor");
   Check(total ? !result.packets.empty() : result.packets.empty(), "Empty/nonempty audio packet count");
+#ifdef __EMSCRIPTEN__
+  if (total && codec == CodecId::Aac)
+    Check(!result.summary.priming_samples && !result.summary.padding_samples, "Web AAC reported unknown trim as known");
+#endif
   if (result.summary.priming_samples && result.summary.padding_samples)
     Check(result.summary.encoded_samples - *result.summary.priming_samples - *result.summary.padding_samples == total, "Audio trim accounting");
   Bytes retained;

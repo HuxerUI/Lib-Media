@@ -291,6 +291,11 @@ Web requires WebCodecs and the browser's codec support, normally in a secure con
 creating event loop; callers on other workers must marshal commands. Keep the owning worker/WASM module alive through
 cleanup and final callback dispatch. There is no blocking proxy to another event loop.
 
+For WebCodecs AAC-LC, packet timestamps retain the browser's timing on the input sample clock.
+`AudioEncodeSummary` reports the input and coded sample counts with both trim values absent.
+An application with independently known trim can align the packet timeline before writing and pass
+the leading and trailing sample counts to `EndTrack()` for regular or fast-start MP4.
+
 ## Configuration and values
 
 - AAC decoding takes raw AAC-LC access units with mono/stereo PCM, 1024 samples per access unit, and a

@@ -47,7 +47,11 @@ public:
     if (!error.empty()) return R::Failure(Error(CodecErrorCode::PlatformFailure, error, "WebCodecs"));
     auto value = bridge_.call<val>("poll", id_);
     if (value.isNull()) {
-      if (!eos_ && bridge_.call<bool>("ended", id_)) { eos_ = true; return R::Success(AudioEncoderEnd{}); }
+      if (!eos_ && bridge_.call<bool>("ended", id_)) {
+        eos_ = true;
+        // WebCodecs leaves AAC priming and trailing padding unspecified.
+        return R::Success(AudioEncoderEnd{});
+      }
       return R::Success(std::nullopt);
     }
     if (value["kind"].as<std::string>() == "format") {
