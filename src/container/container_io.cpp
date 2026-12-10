@@ -367,7 +367,7 @@ ContainerResult<void> MapToPresentation(std::span<const MediaTrack::Edit> edits,
       return;
     }
     const auto reduced_scale = [](MediaTimestamp time) -> std::uint32_t {
-      if (!time.timescale) Fail(invalid, "Zero presentation edit timescale");
+      if (!time.timescale) Fail(ContainerErrorCode::InvalidArgument, "Zero presentation edit timescale");
       const auto remainder = time.ticks % time.timescale;
       return time.timescale / std::gcd<std::int64_t>(time.timescale, remainder);
     };
