@@ -10,6 +10,8 @@
 #include <huxerui/huxerui.h>
 #include <huxerui/windows/installer.h>
 
+#include "library/control_style.h"
+
 using namespace huxerui;
 using namespace huxerui::windows;
 namespace installer_strings = installer::strings;
@@ -94,18 +96,16 @@ View SecondaryAction(View action, const ThemeSpec& theme) {
   Color disabled_label = theme.colors.on_surface;
   disabled_label.alpha = 0.38F;
   ThemeDefinition definition;
-  definition.Set(ButtonStyle{
-      .background = theme.colors.surface_container_highest,
-      .label_style =
-          TextStyle{Font::System(theme.typography.label_large).WithWeight(FontWeight::Medium), theme.colors.on_surface},
-      .disabled_background = disabled_background,
-      .disabled_label = disabled_label,
-      .padding = EdgeInsets::Symmetric(20.0F, 8.0F),
-      .minimum_width = 72.0F,
-      .minimum_height = 40.0F,
-      .corner_radii = CornerRadii{theme.shapes.full},
-      .indication = theme.interactions.indication,
-  });
+  ButtonStyle button;
+  media::detail::SetControlColors(button, theme.colors.surface_container_highest, theme.colors.on_surface,
+                                  disabled_background, disabled_label);
+  media::detail::SetControlRadius(button, theme.shapes.full);
+  button.label_style.font = Font::System(theme.typography.label_large).WithWeight(FontWeight::Medium);
+  button.padding = EdgeInsets::Symmetric(20.0F, 8.0F);
+  button.minimum_width = 72.0F;
+  button.minimum_height = 40.0F;
+  button.indication = theme.interactions.indication;
+  definition.Set(button);
   return Theme {std::move(definition), std::move(action)};
 }
 

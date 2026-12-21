@@ -11,6 +11,7 @@
 #include <media_resources.h>
 
 #include "library/access.h"
+#include "library/control_style.h"
 #include "library/payload.h"
 
 #include <algorithm>
@@ -75,14 +76,13 @@ ImageVariant Icon(PickerIcon kind) {
 
 ButtonStyle DefaultPickerButton(ButtonStyle style, bool primary, const ThemeSpec& theme) {
   const auto& colors = theme.colors;
-  style.background = primary ? colors.primary : colors.secondary_container;
-  style.label_style.foreground = primary ? colors.on_primary : colors.on_secondary_container;
+  detail::SetControlColors(style, primary ? colors.primary : colors.secondary_container,
+                           primary ? colors.on_primary : colors.on_secondary_container,
+                           colors.surface_container_highest, colors.on_surface_variant);
   style.label_style.font = style.label_style.font.WithWeight(FontWeight::Medium);
-  style.disabled_background = colors.surface_container_highest;
-  style.disabled_label = colors.on_surface_variant;
   style.minimum_height = 40;
   style.padding = EdgeInsets::Symmetric(20, 8);
-  style.corner_radii = CornerRadii(theme.shapes.full);
+  detail::SetControlRadius(style, theme.shapes.full);
   return style;
 }
 
@@ -103,14 +103,12 @@ ButtonStyle ManageButtonStyle(const MediaLibraryPickerStyle& style, const Button
   auto disabled_background = colors.primary_container;
   disabled_background.alpha *= theme.interactions.disabled_opacity;
   auto button = inherited;
-  button.background = colors.primary_container;
-  button.label_style.foreground = colors.on_primary_container;
+  detail::SetControlColors(button, colors.primary_container, colors.on_primary_container,
+                           disabled_background, colors.on_surface_variant);
   button.label_style.font = button.label_style.font.WithSize(13.0F).WithWeight(FontWeight::Medium);
-  button.disabled_background = disabled_background;
-  button.disabled_label = colors.on_surface_variant;
   button.minimum_height = 32;
   button.padding = EdgeInsets::Symmetric(14, 5);
-  button.corner_radii = CornerRadii(theme.shapes.full);
+  detail::SetControlRadius(button, theme.shapes.full);
   return button;
 }
 
@@ -1295,7 +1293,7 @@ View PickerContent(MediaLibraryPickerOptions options) {
   const auto back_label = state.submitting ? labels::picker_cancel_preparation
       : can_go_back ? labels::picker_back : labels::picker_close;
   auto back_button = IconButton(Icon(can_go_back ? PickerIcon::Back : PickerIcon::Close), back_label).OnClick(back);
-  bar_style.background = theme.colors.surface;
+  detail::SetBarBackground(bar_style, theme.colors.surface);
   bar_style.title_style.foreground = theme.colors.on_surface;
   bar_style.height = 56;
   bar_style.horizontal_padding = 8;

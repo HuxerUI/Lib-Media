@@ -61,7 +61,7 @@ huxerui_add_resources(example_media
 
 huxerui_configure_project_app(example_media)
 if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-    set_target_properties(example_media PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(example_media PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 endif ()
 
 huxerui_use_library(example_media
@@ -70,7 +70,12 @@ huxerui_use_library(example_media
 )
 
 if (NOT HUXERUI_LIBRARY_GRAPH_ONLY)
-    target_include_directories(example_media PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/format")
+    target_include_directories(example_media PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../src"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../src/format")
+    if (TARGET example_media_installer)
+        target_include_directories(example_media_installer PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+    endif ()
     if (ANDROID OR APPLE OR EMSCRIPTEN OR WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         set(PREVIEW_FIXTURE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/container-fixture")
         configure_file("${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures/container/preview-avc-aac.mp4"

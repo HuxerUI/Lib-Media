@@ -1,5 +1,6 @@
 #include "library/state.h"
 #include "library/payload.h"
+#include "library/control_style.h"
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -21,10 +22,39 @@ template <class Function> void Invalid(Function function) {
   try { function(); } catch (const std::exception&) { return; }
   throw std::runtime_error("Expected an invalid platform result or argument to be rejected");
 }
+
+template <class Style>
+void CheckButtonStyle(Style button, const ThemeSpec& theme) {
+  const auto& colors = theme.colors;
+  const auto indication = button.indication;
+  if constexpr (requires { button.normal; }) button.normal.foreground = colors.on_primary;
+  SetControlColors(button, colors.secondary_container, colors.on_secondary_container,
+                   colors.surface_container_highest, colors.on_surface_variant);
+  SetControlRadius(button, theme.shapes.full);
+  Check(button.indication == indication && button.label_style.foreground == colors.on_secondary_container,
+        "Picker colors must preserve inherited feedback and update the label");
+  if constexpr (requires { button.normal; }) {
+    Check(button.normal.foreground == colors.on_secondary_container &&
+          button.normal.background == VisualFill(colors.secondary_container) &&
+          button.normal.corner_radii == CornerRadii(theme.shapes.full),
+          "An inherited surface tint must not override the picker label");
+    Check(button.disabled.foreground == colors.on_surface_variant &&
+          button.disabled.background == VisualFill(colors.surface_container_highest),
+          "Disabled picker colors must override the normal surface");
+  } else {
+    Check(button.background == VisualFill(colors.secondary_container) &&
+          button.corner_radii == CornerRadii(theme.shapes.full) &&
+          button.disabled_label == colors.on_surface_variant &&
+          button.disabled_background == VisualFill(colors.surface_container_highest),
+          "SDK 0.8.0 must retain the same picker colors and shape");
+  }
+}
 }
 
 int main() {
   try {
+    CheckButtonStyle(ButtonStyle::Default(), MaterialLightThemeSpec());
+    CheckButtonStyle(ButtonStyle::Default(), MaterialDarkThemeSpec());
     ValidatePickerOptions(MediaFilter::Videos, 4);
     Invalid([] { ValidatePickerOptions(MediaFilter::Images, 0); });
     Invalid([] { ValidatePickerOptions(static_cast<MediaFilter>(99), 1); });
