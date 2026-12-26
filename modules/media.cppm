@@ -88,6 +88,7 @@ export namespace huxerui::media {
     using huxerui::media::MediaLibrary;
     using huxerui::media::MediaLibraryCapabilities;
     using huxerui::media::MediaLibraryError;
+    using huxerui::media::MediaLibraryErrorCode;
     using huxerui::media::MediaLibraryPicker;
     using huxerui::media::MediaLibraryPickerOptions;
     using huxerui::media::MediaLibraryPickerStyle;
@@ -117,6 +118,7 @@ export namespace huxerui::media {
     using huxerui::media::PacketFraming;
     using huxerui::media::PlaybackEpoch;
     using huxerui::media::PlaybackError;
+    using huxerui::media::PlaybackErrorCode;
     using huxerui::media::PlaybackResult;
     using huxerui::media::PlaybackSnapshot;
     using huxerui::media::PlaybackState;

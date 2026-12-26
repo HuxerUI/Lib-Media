@@ -22,7 +22,9 @@
 #include <huxerui/media_format.h>
 
 namespace huxerui::media {
-namespace detail { class DecodedSession; }
+namespace detail {
+class DecodedSession;
+}
 
 /// @brief Portable categories for playback setup, input, device and cleanup failures.
 ///

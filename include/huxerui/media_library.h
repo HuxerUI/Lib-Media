@@ -30,7 +30,10 @@
 
 namespace huxerui::media {
 
-namespace detail { class MediaLibraryState; struct MediaLibraryAccess; }
+namespace detail {
+class MediaLibraryState;
+struct MediaLibraryAccess;
+}
 
 /// @brief Portable categories for platform media selection and publication failures.
 ///
