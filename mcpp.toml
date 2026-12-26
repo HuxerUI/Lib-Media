@@ -18,7 +18,7 @@ id                 = "org.huxerui.lib.media"
 namespace          = "huxerui::media"
 
 [dependencies]
-huxerui.huxerui = "0.9.6"
+huxerui.huxerui = "0.9.7"
 
 [targets.huxerui_media]
 kind = "lib"
