@@ -1,0 +1,89 @@
+// Configure platform media dependencies and run huxerui.rules.
+
+import std;
+import mcpp;
+import huxerui.rules;
+
+namespace {
+
+std::string quote(std::string_view value) {
+    std::string result = "'";
+    for (const char ch : value) {
+        if (ch == '\'') {
+            result += "'\\''";
+        } else {
+            result += ch;
+        }
+    }
+    return result + "'";
+}
+
+bool configure_linux() {
+    for (const char* var : {"PKG_CONFIG_PATH", "PKG_CONFIG_LIBDIR", "PKG_CONFIG_SYSROOT_DIR"}) {
+        mcpp::rerun_if_env_changed(var);
+    }
+    const std::string output = std::string(mcpp::out_dir()) + "/media-pkg-config.txt";
+    const std::string command =
+        "pkg-config --cflags --libs 'gtk4 >= 4.14' libpulse "
+        "'gstreamer-app-1.0 >= 1.24' 'gstreamer-audio-1.0 >= 1.24' 'gstreamer-video-1.0 >= 1.24' > " +
+        quote(output) + " 2>&1";
+    const bool success = std::system(command.c_str()) == 0;
+    std::ifstream flags(output);
+    if (!success || !flags) {
+        std::cerr << "Lib-Media: Linux build requires gtk4 >= 4.14, libpulse, and GStreamer 1.24+ "
+                     "(gstreamer-app-1.0, gstreamer-audio-1.0, gstreamer-video-1.0) via pkg-config.\n";
+        if (flags) {
+            std::cerr << flags.rdbuf();
+        }
+        return false;
+    }
+    std::string flag;
+    while (flags >> flag) {
+        if (flag.starts_with("-I")) {
+            mcpp::include_dir(flag.substr(2).c_str());
+        } else if (flag.starts_with("-L")) {
+            mcpp::link_search(flag.substr(2).c_str());
+        } else if (flag.starts_with("-l")) {
+            mcpp::link_lib(flag.substr(2).c_str());
+        } else if (flag.starts_with("-Wl,")) {
+            mcpp::link_flag(flag.c_str());
+        } else if (flag == "-pthread" || flag.starts_with("-msse") || flag.starts_with("-mfpmath")) {
+            // Dialect flags belong to the whole graph rather than one package's BMI.
+        } else {
+            mcpp::cxxflag(flag.c_str());
+        }
+    }
+    return true;
+}
+
+void configure_web() {
+    const std::string root = mcpp::manifest_dir();
+    mcpp::link_flag("--bind");
+    for (const std::string_view script : {
+             "platform/web/media.js",
+             "platform/web/media_codec_decoder.js",
+             "platform/web/media_codec_encoder.js",
+             "platform/web/media_codec_capabilities.js",
+             "platform/web/playback.js",
+         }) {
+        const std::string relative(script);
+        mcpp::rerun_if_changed(relative.c_str());
+        mcpp::link_flag("--pre-js");
+        mcpp::link_flag((root + "/" + relative).c_str());
+    }
+}
+
+} // namespace
+
+int main() {
+    if (!huxerui::rules::configure()) {
+        return 1;
+    }
+    const std::string_view os = mcpp::target_os();
+    if (os == "emscripten") {
+        configure_web();
+    } else if (os == "linux" && std::string_view(mcpp::target_env()) != "android" && !configure_linux()) {
+        return 1;
+    }
+    return 0;
+}

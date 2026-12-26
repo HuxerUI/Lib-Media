@@ -1,0 +1,186 @@
+[package]
+namespace   = "huxerui"
+name        = "media"
+version     = "0.1.0"
+standard    = "c++23"
+license     = "MIT"
+repo        = "https://github.com/HuxerUI/Lib-Media"
+description = "Cross-platform audio/video playback, codecs, container demuxing/muxing, caching, and photo library for HuxerUI"
+
+# The library's public identity. `resource_namespace` matches CMake's
+# `huxerui_add_resources(huxerui_media ROOT resources NAMESPACE media)`.
+[package.metadata.huxerui]
+library            = "HuxerUI::Media"
+resources          = "resources"
+resource_namespace = "media"
+name               = "Media"
+id                 = "org.huxerui.lib.media"
+namespace          = "huxerui::media"
+
+[dependencies]
+huxerui.huxerui = "0.9.6"
+
+[targets.huxerui_media]
+kind = "lib"
+
+# The module an mcpp consumer imports (`import huxerui.media;`); a CMake consumer includes `<huxerui/media_*.h>`.
+[lib]
+path = "modules/media.cppm"
+
+[build]
+# huxerui.rules selects src/**/*.cpp and transforms composables.
+# Vendored C99 Vorbis/Ogg decoder sources live outside src/.
+sources = [
+    "third_party/ogg/bitwise.c",
+    "third_party/vorbis/lib/bitrate.c",
+    "third_party/vorbis/lib/block.c",
+    "third_party/vorbis/lib/codebook.c",
+    "third_party/vorbis/lib/envelope.c",
+    "third_party/vorbis/lib/floor0.c",
+    "third_party/vorbis/lib/floor1.c",
+    "third_party/vorbis/lib/info.c",
+    "third_party/vorbis/lib/lookup.c",
+    "third_party/vorbis/lib/lpc.c",
+    "third_party/vorbis/lib/lsp.c",
+    "third_party/vorbis/lib/mapping0.c",
+    "third_party/vorbis/lib/mdct.c",
+    "third_party/vorbis/lib/psy.c",
+    "third_party/vorbis/lib/registry.c",
+    "third_party/vorbis/lib/res0.c",
+    "third_party/vorbis/lib/sharedbook.c",
+    "third_party/vorbis/lib/smallft.c",
+    "third_party/vorbis/lib/synthesis.c",
+    "third_party/vorbis/lib/window.c",
+]
+include_dirs         = ["include", "src", "third_party/vorbis/include", "third_party/ogg/include"]
+private_include_dirs = ["src", "third_party/vorbis/include", "third_party/ogg/include"]
+c_standard           = "c99"
+
+[target.windows.build]
+sources = [
+    "platform/windows/src/media_cache_windows.cpp",
+    "platform/windows/src/media_codec_capabilities_windows.cpp",
+    "platform/windows/src/media_codec_decoder_windows.cpp",
+    "platform/windows/src/media_codec_encoder_windows.cpp",
+    "platform/windows/src/media_playback_windows.cpp",
+    "platform/windows/src/media_player_windows.cpp",
+    "platform/windows/src/media_video_windows.cpp",
+]
+defines = ["NOMINMAX", "UNICODE", "_UNICODE"]
+
+[target.windows.runtime]
+libraries = [
+    "mfplat",
+    "mfuuid",
+    "mf",
+    "d3d11",
+    "dxgi",
+    "oleaut32",
+    "ole32",
+    "wmcodecdspuuid",
+    "winhttp",
+    "ws2_32",
+]
+
+[target.macos.build]
+sources = [
+    "platform/macos/src/media_cache_macos.mm",
+    "platform/macos/src/media_codec_capabilities_macos.mm",
+    "platform/macos/src/media_codec_decoder_macos.mm",
+    "platform/macos/src/media_codec_encoder_macos.mm",
+    "platform/macos/src/media_playback_macos.mm",
+    "platform/macos/src/media_player_macos.mm",
+    "platform/macos/src/media_video_macos.mm",
+]
+cxxflags = ["-fobjc-arc"]
+cflags   = ["-fvisibility=hidden"]
+
+[target.macos.runtime]
+frameworks = [
+    "AVFoundation",
+    "QuartzCore",
+    "CoreMedia",
+    "AudioToolbox",
+    "VideoToolbox",
+    "CoreVideo",
+    "Metal",
+    "CoreImage",
+    "CoreGraphics",
+]
+
+[target.'cfg(os = "ios")'.build]
+sources = [
+    "platform/ios/src/media_cache_ios.mm",
+    "platform/ios/src/media_codec_capabilities_ios.mm",
+    "platform/ios/src/media_codec_decoder_ios.mm",
+    "platform/ios/src/media_codec_encoder_ios.mm",
+    "platform/ios/src/media_library_browser.mm",
+    "platform/ios/src/media_library_ios.mm",
+    "platform/ios/src/media_playback_ios.mm",
+    "platform/ios/src/media_player_ios.mm",
+    "platform/ios/src/media_video_ios.mm",
+]
+cxxflags = ["-fobjc-arc"]
+cflags   = ["-fvisibility=hidden"]
+
+[target.'cfg(os = "ios")'.runtime]
+frameworks = [
+    "AVFoundation",
+    "QuartzCore",
+    "CoreMedia",
+    "AudioToolbox",
+    "VideoToolbox",
+    "CoreVideo",
+    "Metal",
+    "CoreImage",
+    "CoreGraphics",
+    "Photos",
+    "PhotosUI",
+    "UniformTypeIdentifiers",
+]
+
+[target.'cfg(env = "android")'.build]
+sources = [
+    "platform/android/src/main/cpp/media_cache_android.cpp",
+    "platform/android/src/main/cpp/media_codec_capabilities_android.cpp",
+    "platform/android/src/main/cpp/media_codec_decoder_android.cpp",
+    "platform/android/src/main/cpp/media_codec_encoder_android.cpp",
+    "platform/android/src/main/cpp/media_library_android.cpp",
+    "platform/android/src/main/cpp/media_playback_android.cpp",
+    "platform/android/src/main/cpp/media_player_android.cpp",
+    "platform/android/src/main/cpp/media_video_android.cpp",
+]
+cflags = ["-fvisibility=hidden"]
+
+[target.'cfg(env = "android")'.runtime]
+libraries = ["mediandk", "android", "dl", "EGL", "GLESv3", "m"]
+
+[target.'cfg(all(os = "linux", not(env = "android")))'.build]
+sources = [
+    "platform/linux/src/media_cache_linux.cpp",
+    "platform/linux/src/media_codec_capabilities_linux.cpp",
+    "platform/linux/src/media_codec_decoder_linux.cpp",
+    "platform/linux/src/media_codec_encoder_linux.cpp",
+    "platform/linux/src/media_playback_linux.cpp",
+    "platform/linux/src/media_player_linux.cpp",
+    "platform/linux/src/media_video_linux.cpp",
+]
+cflags = ["-fvisibility=hidden"]
+
+[target.'cfg(all(os = "linux", not(env = "android")))'.runtime]
+libraries = ["m"]
+
+[target.'cfg(os = "emscripten")']
+requires_abi = { exceptions = true }
+
+[target.'cfg(os = "emscripten")'.build]
+sources = [
+    "platform/web/src/media_cache_web.cpp",
+    "platform/web/src/media_codec_capabilities_web.cpp",
+    "platform/web/src/media_codec_decoder_web.cpp",
+    "platform/web/src/media_codec_encoder_web.cpp",
+    "platform/web/src/media_playback_web.cpp",
+    "platform/web/src/media_player_web.cpp",
+    "platform/web/src/media_video_web.cpp",
+]
+cflags = ["-fvisibility=hidden"]
